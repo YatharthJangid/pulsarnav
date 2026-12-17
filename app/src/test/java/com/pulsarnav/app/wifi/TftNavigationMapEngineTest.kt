@@ -73,6 +73,31 @@ class TftNavigationMapEngineTest {
         assertNotNull(plainQuery)
         assertNull(plainQuery?.lat)
         assertEquals("MG Road Bengaluru", plainQuery?.query)
+
+        val sharedRouteText = TftMapMathAndParser.parseSharedMapInput(
+            "Shared route\nFrom Current Location to Ambattur Industrial Estate via NH48.\n\n35 min (24 km)\nhttps://maps.app.goo.gl/xyz123abc"
+        )
+        assertNotNull(sharedRouteText)
+        assertEquals("https://maps.app.goo.gl/xyz123abc", sharedRouteText?.urlToResolve)
+        assertEquals("Ambattur Industrial Estate", sharedRouteText?.label)
+
+        val dirPathTarget = TftMapMathAndParser.parseGoogleMapsUrl("https://www.google.com/maps/dir/Current+Location/Ambattur+Estate,+Chennai")
+        assertNotNull(dirPathTarget)
+        assertEquals("Ambattur Estate, Chennai", dirPathTarget?.query)
+
+        val dirCoordsTarget = TftMapMathAndParser.parseGoogleMapsUrl("https://www.google.com/maps/dir/13.0827,80.2707/13.0900,80.1600")
+        assertNotNull(dirCoordsTarget)
+        assertEquals(13.0900, dirCoordsTarget?.lat ?: 0.0, 1e-4)
+        assertEquals(80.1600, dirCoordsTarget?.lng ?: 0.0, 1e-4)
+
+        val daddrTarget = TftMapMathAndParser.parseGoogleMapsUrl("https://maps.google.com/?daddr=Ambattur+Estate")
+        assertNotNull(daddrTarget)
+        assertEquals("Ambattur Estate", daddrTarget?.query)
+
+        val destParamTarget = TftMapMathAndParser.parseGoogleMapsUrl("https://www.google.com/maps/dir/?api=1&destination=13.0827,80.2707")
+        assertNotNull(destParamTarget)
+        assertEquals(13.0827, destParamTarget?.lat ?: 0.0, 1e-4)
+        assertEquals(80.2707, destParamTarget?.lng ?: 0.0, 1e-4)
     }
 
     @Test
@@ -387,5 +412,165 @@ class TftNavigationMapEngineTest {
             speedMps = 8f
         )
         assertTrue(snapOffRoute.isRerouteNeeded)
+    }
+
+    @Test
+    fun resolveHeadingUpdate_pointsSouthEvenWithoutReportedSpeedOrBearing() {
+        // Fix 0 at start
+        val startLat = 13.08270
+        val startLng = 80.27070
+        val f0 = TftMapMathAndParser.resolveHeadingUpdate(
+            lat = startLat,
+            lng = startLng,
+            timestampMs = 1000L,
+            hasPrevFix = false,
+            prevLat = 0.0,
+            prevLng = 0.0,
+            prevTimestampMs = 0L,
+            prevBearingDeg = 0f,
+            prevHasHeadingLock = false,
+            hasReportedSpeed = false,
+            reportedSpeedMps = 0f,
+            hasReportedBearing = false,
+            reportedBearingDeg = 0f,
+            anchorLat = 0.0,
+            anchorLng = 0.0,
+            anchorTimestampMs = 0L
+        )
+        assertEquals(0f, f0.bearingDeg, 0.1f)
+        assertFalse(f0.hasHeadingLock)
+
+        // Small 2.5m south steps without speed/bearing accumulate against anchor until >= 6m
+        val step1Lat = startLat - 0.0000225 // ~2.5m south
+        val f1 = TftMapMathAndParser.resolveHeadingUpdate(
+            lat = step1Lat,
+            lng = startLng,
+            timestampMs = 2000L,
+            hasPrevFix = true,
+            prevLat = startLat,
+            prevLng = startLng,
+            prevTimestampMs = 1000L,
+            prevBearingDeg = f0.bearingDeg,
+            prevHasHeadingLock = f0.hasHeadingLock,
+            hasReportedSpeed = false,
+            reportedSpeedMps = 0f,
+            hasReportedBearing = true,
+            reportedBearingDeg = 0f,
+            anchorLat = f0.anchorLat,
+            anchorLng = f0.anchorLng,
+            anchorTimestampMs = f0.anchorTimestampMs
+        )
+        assertEquals(startLat, f1.anchorLat, 1e-7)
+
+        // Move to ~7.5m south with bogus reportedBearingDeg = 0f and hasReportedSpeed = false -> must snap to ~180 deg South
+        val step2Lat = startLat - 0.0000675
+        val f2 = TftMapMathAndParser.resolveHeadingUpdate(
+            lat = step2Lat,
+            lng = startLng,
+            timestampMs = 3000L,
+            hasPrevFix = true,
+            prevLat = step1Lat,
+            prevLng = startLng,
+            prevTimestampMs = 2000L,
+            prevBearingDeg = f1.bearingDeg,
+            prevHasHeadingLock = f1.hasHeadingLock,
+            hasReportedSpeed = false,
+            reportedSpeedMps = 0f,
+            hasReportedBearing = true,
+            reportedBearingDeg = 0f,
+            anchorLat = f1.anchorLat,
+            anchorLng = f1.anchorLng,
+            anchorTimestampMs = f1.anchorTimestampMs
+        )
+        assertTrue(f2.hasHeadingLock)
+        assertEquals(180f, f2.bearingDeg, 2.0f)
+        assertTrue(f2.speedKmh > 10f)
+
+        // When riding East (~90 deg) with valid GPS bearing, must track East immediately and ignore 1m stationary jitter
+        val f3 = TftMapMathAndParser.resolveHeadingUpdate(
+            lat = step2Lat,
+            lng = startLng + 0.00010,
+            timestampMs = 4000L,
+            hasPrevFix = true,
+            prevLat = step2Lat,
+            prevLng = startLng,
+            prevTimestampMs = 3000L,
+            prevBearingDeg = f2.bearingDeg,
+            prevHasHeadingLock = f2.hasHeadingLock,
+            hasReportedSpeed = true,
+            reportedSpeedMps = 12f,
+            hasReportedBearing = true,
+            reportedBearingDeg = 90f,
+            anchorLat = f2.anchorLat,
+            anchorLng = f2.anchorLng,
+            anchorTimestampMs = f2.anchorTimestampMs
+        )
+        assertTrue(f3.bearingDeg in 85f..120f)
+    }
+
+    @Test
+    fun parseSharedMapInput_preservesTrailingParenLabelOnCoords() {
+        val parsed = TftMapMathAndParser.parseSharedMapInput("12.971600,77.594600 (Home)")
+        assertNotNull(parsed)
+        assertEquals("Home", parsed?.label)
+        assertEquals(12.9716, parsed?.lat ?: 0.0, 1e-4)
+        assertEquals(77.5946, parsed?.lng ?: 0.0, 1e-4)
+    }
+
+    @Test
+    fun parsePhotonAndNominatimSearchResults_ranksComputesDistanceAndDeduplicates() {
+        val photonJson = """
+            {
+              "features": [
+                {
+                  "geometry": { "coordinates": [77.6408, 12.9784] },
+                  "properties": { "name": "Indiranagar", "street": "100 Feet Road", "city": "Bengaluru", "state": "Karnataka" }
+                },
+                {
+                  "geometry": { "coordinates": [77.6409, 12.97845] },
+                  "properties": { "name": "Indiranagar", "street": "100 Feet Road", "city": "Bengaluru" }
+                },
+                {
+                  "geometry": { "coordinates": [0.0, 0.0] },
+                  "properties": { "name": "Null Island" }
+                },
+                {
+                  "geometry": { "coordinates": [77.5946, 12.9716] },
+                  "properties": { "street": "MG Road", "city": "Bengaluru" }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val photon = TftMapMathAndParser.parsePhotonSearchResults(photonJson, originLat = 12.9716, originLng = 77.5946)
+        assertEquals(2, photon.size)
+        assertEquals("Indiranagar", photon[0].title)
+        assertTrue(photon[0].subtitle.contains("100 Feet Road"))
+        assertTrue((photon[0].distanceMeters ?: 0.0) > 4000.0)
+        assertEquals("MG Road", photon[1].title)
+        assertTrue((photon[1].distanceMeters ?: 999.0) < 50.0)
+
+        val nominatimJson = """
+            [
+              {
+                "lat": "12.9352",
+                "lon": "77.6245",
+                "name": "Koramangala",
+                "display_name": "Koramangala, Bengaluru, Karnataka, India"
+              },
+              {
+                "lat": "12.9352",
+                "lon": "77.6245",
+                "name": "Koramangala",
+                "display_name": "Koramangala, Bengaluru, India"
+              }
+            ]
+        """.trimIndent()
+
+        val nominatim = TftMapMathAndParser.parseNominatimSearchResults(nominatimJson, originLat = 12.9716, originLng = 77.5946)
+        assertEquals(1, nominatim.size)
+        assertEquals("Koramangala", nominatim[0].title)
+        assertEquals("Bengaluru, Karnataka, India", nominatim[0].subtitle)
+        assertTrue((nominatim[0].distanceMeters ?: 0.0) > 4000.0)
     }
 }

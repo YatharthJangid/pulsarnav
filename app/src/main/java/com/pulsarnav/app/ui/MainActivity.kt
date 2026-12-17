@@ -255,6 +255,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val statusDotPulseController = StatusDotPulseController()
+    private var activeNavHubSpeechCallback: ((String) -> Unit)? = null
+    private val speechSearchLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                activeNavHubSpeechCallback?.invoke(spoken)
+            }
+        }
+    }
     private lateinit var fuelListAdapter: FuelListAdapter
     private lateinit var discoveredBikeAdapter: DiscoveredBikeAdapter
     private lateinit var gloveboxController: GloveboxSheetController
@@ -485,6 +499,22 @@ class MainActivity : AppCompatActivity() {
             isNotificationAccessGranted = { isNotificationAccessGranted() },
             onLaunchGoogleMapsRide = { launchGoogleMapsRide() },
             onLaunchNavigationDestination = { destination -> launchNavigationTo(destination) },
+            onLaunchVoiceSearch = { onResult ->
+                activeNavHubSpeechCallback = onResult
+                try {
+                    val speechIntent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(
+                            android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                            android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                        )
+                        putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Say your destination...")
+                    }
+                    speechSearchLauncher.launch(speechIntent)
+                } catch (_: Exception) {
+                    showFeedback("Voice search unavailable on this device", isAlert = true)
+                }
+            },
+            onClearVoiceSearchCallback = { activeNavHubSpeechCallback = null },
             onConsoleTypeChanged = { updateBikeInfoDisplay() },
             onHaptic = { provideHapticFeedback() },
             onFeedback = { msg, isAlert -> showFeedback(msg, isAlert = isAlert) }

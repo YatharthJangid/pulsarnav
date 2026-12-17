@@ -32,13 +32,16 @@ import com.pulsarnav.app.R
 import com.pulsarnav.app.data.AppSettings
 import com.pulsarnav.app.data.VehicleCatalog
 import com.pulsarnav.app.databinding.BottomSheetNavigationHubBinding
+import com.pulsarnav.app.navigation.NavigationIntentLauncher
 import com.pulsarnav.app.service.BikeBleForegroundService
 import com.pulsarnav.app.service.GoogleMapsNotificationListener
+import com.pulsarnav.app.wifi.PlaceSuggestion
 import com.pulsarnav.app.wifi.TftMapMathAndParser
 import com.pulsarnav.app.wifi.TftMirrorStatus
 import com.pulsarnav.app.wifi.TftNavigationMapEngine
 import com.pulsarnav.app.wifi.TftPasswordGenerator
 import com.pulsarnav.app.wifi.TftWifiMirrorManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -57,6 +60,8 @@ class NavigationHubController(
     private val isNotificationAccessGranted: () -> Boolean,
     private val onLaunchGoogleMapsRide: () -> Unit,
     private val onLaunchNavigationDestination: (String) -> Unit,
+    private val onLaunchVoiceSearch: ((String) -> Unit) -> Unit = {},
+    private val onClearVoiceSearchCallback: () -> Unit = {},
     private val onConsoleTypeChanged: () -> Unit,
     private val onHaptic: () -> Unit,
     private val onFeedback: (String, Boolean) -> Unit
@@ -333,16 +338,67 @@ class NavigationHubController(
 
     fun showNavigationHubBottomSheet(initialInput: String? = null, autoStart: Boolean = false) {
         val mapEngine = TftNavigationMapEngine.getInstance(activity)
+        val tftEnabled = isTftUiEnabled()
+        if (tftEnabled) {
+            mapEngine.startLocationTracking()
+        }
         val dialog = BottomSheetDialog(activity, R.style.ObsidianBottomSheetDialog)
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val sheetBinding = BottomSheetNavigationHubBinding.inflate(LayoutInflater.from(activity))
         dialog.setContentView(sheetBinding.root)
 
+        val theme = themeProvider()
+        val dp = { v: Int -> CockpitThemeApplier.dpToPx(activity, v) }
+        sheetBinding.layoutNavHubRoot.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            val r = dp(24).toFloat()
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            setColor(theme.surfaceColor)
+            setStroke(dp(1), theme.cardBorderColor)
+        }
+        sheetBinding.ivNavHubIcon.apply {
+            backgroundTintList = ColorStateList.valueOf(theme.subtleColor)
+            imageTintList = ColorStateList.valueOf(theme.accentColor)
+        }
+        sheetBinding.layoutNavSearchBox.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(14).toFloat()
+            setColor(theme.cardColor)
+            setStroke(dp(1), theme.cardBorderColor)
+        }
+        sheetBinding.etNavDestination.setTextColor(theme.textPrimaryColor)
+        sheetBinding.etNavDestination.setHintTextColor(theme.textSecondaryColor)
+        sheetBinding.ivNavVoiceSearch.imageTintList = ColorStateList.valueOf(theme.accentColor)
+        sheetBinding.cardClipboardSuggestion.apply {
+            setCardBackgroundColor(theme.subtleColor)
+            strokeColor = theme.borderColor
+        }
+        sheetBinding.tvClipboardPinLabel.setTextColor(theme.textPrimaryColor)
+        sheetBinding.tvClipboardRouteAction.setTextColor(theme.accentColor)
+        sheetBinding.cardSearchResults.apply {
+            setCardBackgroundColor(theme.cardColor)
+            strokeColor = theme.cardBorderColor
+        }
+        sheetBinding.cardNavPreview.setCardBackgroundColor(theme.cardColor)
+        sheetBinding.cardNavPreview.strokeColor = theme.cardBorderColor
+        sheetBinding.btnStartTftRoute.apply {
+            backgroundTintList = ColorStateList.valueOf(theme.primaryColor)
+            setTextColor(theme.onPrimaryColor)
+            iconTint = ColorStateList.valueOf(theme.onPrimaryColor)
+        }
+        sheetBinding.btnLaunchGoogleMaps.apply {
+            strokeColor = ColorStateList.valueOf(theme.cardBorderColor)
+            setTextColor(theme.textPrimaryColor)
+        }
+        sheetBinding.btnStopTftRoute.apply {
+            strokeColor = ColorStateList.valueOf(theme.borderColor)
+            setTextColor(theme.accentColor)
+        }
+
         val bikeName = VehicleCatalog.getLocalizedBikeName(
             appSettings.getActiveBikeProfile(),
             appSettings.getActiveCountryProfile()
         )
-        val tftEnabled = isTftUiEnabled()
         if (tftEnabled) {
             sheetBinding.tvNavHubTitle.text = "TFT Motorcycle Navigation"
             sheetBinding.tvNavHubSubtitle.text = "$bikeName 800×480 Live Map & Cluster TBT"
@@ -358,21 +414,333 @@ class NavigationHubController(
             }
         }
 
+        val savedQuickPlaces = buildList {
+            if (NavigationIntentLauncher.hasValidCoordinates(appSettings.homeLat, appSettings.homeLng)) {
+                val lbl = appSettings.homeAddress.trim().ifBlank { "Home" }
+                add(PlaceSuggestion("Home", lbl, appSettings.homeLat, appSettings.homeLng, source = "saved"))
+            }
+            if (NavigationIntentLauncher.hasValidCoordinates(appSettings.workLat, appSettings.workLng)) {
+                val lbl = appSettings.workAddress.trim().ifBlank { "Work" }
+                add(PlaceSuggestion("Work", lbl, appSettings.workLat, appSettings.workLng, source = "saved"))
+            }
+            if (NavigationIntentLauncher.hasValidCoordinates(appSettings.favPlaceLat, appSettings.favPlaceLng)) {
+                val lbl = appSettings.favPlaceAddress.trim().ifBlank { "Favorite" }
+                add(PlaceSuggestion(lbl, "Saved favorite", appSettings.favPlaceLat, appSettings.favPlaceLng, source = "saved"))
+            }
+        }
+
+        var searchJob: Job? = null
+        var selectedExactTarget: PlaceSuggestion? = null
+        var suppressNextSearch = false
+
         sheetBinding.ivDismissNavHub.setOnClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener {
+            searchJob?.cancel()
+            onClearVoiceSearchCallback()
+        }
+
+        fun ensureTftMirrorReadyForRoute() {
+            val wifiMgr = TftWifiMirrorManager.getInstance(activity)
+            BikeBleForegroundService.startForLocationNavigation(activity)
+            if (wifiMgr.mirrorState.value.status == TftMirrorStatus.IDLE) {
+                appSettings.tftMirrorMode = AppSettings.TFT_MODE_LIVE_MAP
+                if (isAccountTabVisible.value || isFullscreenShowing()) {
+                    wifiMgr.startLocalDebugPreview()
+                }
+            }
+        }
+
+        fun onRouteResolvedUi(ok: Boolean, fallbackLabel: String, message: String, autoDismissSheet: Boolean) {
+            activity.runOnUiThread {
+                sheetBinding.pbNavResolving.visibility = View.GONE
+                sheetBinding.btnStartTftRoute.isEnabled = true
+                if (ok) {
+                    val state = mapEngine.uiState.value
+                    sheetBinding.tvNavPreviewTitle.text = state.destinationLabel.ifBlank { fallbackLabel }
+                    sheetBinding.tvNavPreviewStats.text = listOfNotNull(
+                        state.remainingDistanceText.ifBlank { null },
+                        state.remainingEtaText.ifBlank { null }
+                    ).joinToString(" • ").ifBlank { "Route ready" }
+                    sheetBinding.btnStopTftRoute.visibility = View.VISIBLE
+                    if (!isLocationEnabled()) {
+                        onFeedback("GPS is OFF — $message (turn ON Location for live tracking)", true)
+                    } else {
+                        onFeedback(message, false)
+                    }
+                    if (autoDismissSheet) {
+                        activity.lifecycleScope.launch {
+                            delay(850)
+                            if (dialog.isShowing) dialog.dismiss()
+                        }
+                    }
+                } else {
+                    sheetBinding.tvNavPreviewStats.text = message
+                    onFeedback(message, true)
+                }
+            }
+        }
+
+        fun performStartExactTarget(place: PlaceSuggestion, autoDismissSheet: Boolean = true) {
+            if (!tftEnabled) {
+                onLaunchNavigationDestination("${place.lat},${place.lng}")
+                dialog.dismiss()
+                return
+            }
+            selectedExactTarget = place
+            suppressNextSearch = true
+            sheetBinding.etNavDestination.setText(place.title)
+            sheetBinding.etNavDestination.setSelection(place.title.length)
+            sheetBinding.cardSearchResults.visibility = View.GONE
+            sheetBinding.layoutRecentSection.visibility = View.VISIBLE
+            sheetBinding.cardNavPreview.visibility = View.VISIBLE
+            sheetBinding.pbNavResolving.visibility = View.VISIBLE
+            sheetBinding.tvNavPreviewTitle.text = place.title
+            sheetBinding.tvNavPreviewStats.text = "Calculating Open TFT Map route..."
+            sheetBinding.btnStartTftRoute.isEnabled = false
+            sheetBinding.btnStopTftRoute.visibility = View.GONE
+
+            ensureTftMirrorReadyForRoute()
+            mapEngine.startRouteToExactCoordinates(place.lat, place.lng, place.title) { ok, message ->
+                onRouteResolvedUi(ok, place.title, message, autoDismissSheet)
+            }
+        }
+
+        fun performStartRoute(targetInput: String, autoDismissSheet: Boolean = autoStart) {
+            val q = targetInput.trim()
+            if (q.isBlank()) {
+                onFeedback("Please enter a destination or address", true)
+                return
+            }
+            if (!tftEnabled) {
+                onLaunchNavigationDestination(q)
+                dialog.dismiss()
+                return
+            }
+            val exact = selectedExactTarget
+            if (exact != null && exact.title.equals(q, ignoreCase = true)) {
+                performStartExactTarget(exact, autoDismissSheet)
+                return
+            }
+            sheetBinding.cardSearchResults.visibility = View.GONE
+            sheetBinding.layoutRecentSection.visibility = View.VISIBLE
+            val parsedPreview = TftMapMathAndParser.parseSharedMapInput(q)
+            val displayLabel = parsedPreview?.label?.takeIf {
+                it.isNotBlank() && !it.startsWith("http", ignoreCase = true)
+            } ?: q.take(40)
+
+            sheetBinding.cardNavPreview.visibility = View.VISIBLE
+            sheetBinding.pbNavResolving.visibility = View.VISIBLE
+            sheetBinding.tvNavPreviewTitle.text = displayLabel
+            sheetBinding.tvNavPreviewStats.text = if (parsedPreview?.urlToResolve != null) {
+                "Extracting exact Google Maps pin..."
+            } else {
+                "Resolving coordinates over mobile data..."
+            }
+            sheetBinding.btnStartTftRoute.isEnabled = false
+            sheetBinding.btnStopTftRoute.visibility = View.GONE
+
+            ensureTftMirrorReadyForRoute()
+            mapEngine.startRouteFromInput(q) { ok, message ->
+                onRouteResolvedUi(ok, displayLabel, message, autoDismissSheet)
+            }
+        }
+
+        fun renderSuggestionRows(results: List<PlaceSuggestion>) {
+            sheetBinding.layoutSearchResults.removeAllViews()
+            if (results.isEmpty()) {
+                sheetBinding.cardSearchResults.visibility = View.GONE
+                sheetBinding.layoutRecentSection.visibility = View.VISIBLE
+                return
+            }
+            sheetBinding.cardSearchResults.visibility = View.VISIBLE
+            sheetBinding.layoutRecentSection.visibility = View.GONE
+            results.take(5).forEachIndexed { index, item ->
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    minimumHeight = dp(50)
+                    isClickable = true
+                    isFocusable = true
+                    setBackgroundResource(R.drawable.rounded_box)
+                    backgroundTintList = ColorStateList.valueOf(theme.surfaceColor)
+                    setPadding(dp(12), dp(9), dp(12), dp(9))
+                    setOnClickListener {
+                        onHaptic()
+                        performStartExactTarget(item, autoDismissSheet = true)
+                    }
+                }
+                val iconRes = when (item.source) {
+                    "saved" -> R.drawable.ic_home
+                    "recent" -> R.drawable.ic_trips
+                    else -> R.drawable.ic_navigation
+                }
+                val icon = ImageView(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+                    setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(theme.accentColor)
+                }
+                val textCol = LinearLayout(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(10)
+                        marginEnd = dp(8)
+                    }
+                    orientation = LinearLayout.VERTICAL
+                }
+                val tvTitle = TextView(activity).apply {
+                    text = item.title
+                    textSize = 13.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(theme.textPrimaryColor)
+                }
+                val tvSub = TextView(activity).apply {
+                    text = item.subtitle
+                    textSize = 11f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(theme.textSecondaryColor)
+                }
+                textCol.addView(tvTitle)
+                textCol.addView(tvSub)
+                row.addView(icon)
+                row.addView(textCol)
+
+                val distText = item.distanceMeters?.let { d ->
+                    TftMapMathAndParser.formatDistanceMeters(d.toInt())
+                }
+                if (!distText.isNullOrBlank()) {
+                    val tvDist = TextView(activity).apply {
+                        text = distText
+                        textSize = 11f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setTextColor(theme.accentColor)
+                        setPadding(dp(8), dp(3), dp(8), dp(3))
+                        setBackgroundResource(R.drawable.pill_badge)
+                        backgroundTintList = ColorStateList.valueOf(theme.subtleColor)
+                    }
+                    row.addView(tvDist)
+                }
+                sheetBinding.layoutSearchResults.addView(row)
+                if (index < results.take(5).lastIndex) {
+                    sheetBinding.layoutSearchResults.addView(View(activity).apply {
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(5))
+                    })
+                }
+            }
+        }
+
+        fun scheduleLivePlaceSearch(rawText: String) {
+            searchJob?.cancel()
+            val q = rawText.trim()
+            val looksLikeRawUrl = q.startsWith("http", ignoreCase = true) ||
+                q.startsWith("geo:", ignoreCase = true) ||
+                q.startsWith("google.navigation:", ignoreCase = true)
+            if (q.isEmpty() || looksLikeRawUrl) {
+                sheetBinding.pbNavSearch.visibility = View.GONE
+                sheetBinding.cardSearchResults.visibility = View.GONE
+                sheetBinding.layoutRecentSection.visibility = View.VISIBLE
+                return
+            }
+            searchJob = activity.lifecycleScope.launch {
+                val recents = TftMapMathAndParser.parseRecentDests(appSettings.navV2RecentDestsJson)
+                if (q.length < 2) {
+                    val quick = mapEngine.searchPlaces(q, savedQuickPlaces, recents, limit = 5)
+                    sheetBinding.pbNavSearch.visibility = View.GONE
+                    renderSuggestionRows(quick)
+                    return@launch
+                }
+                sheetBinding.pbNavSearch.visibility = View.VISIBLE
+                delay(280L)
+                val results = mapEngine.searchPlaces(q, savedQuickPlaces, recents, limit = 6)
+                sheetBinding.pbNavSearch.visibility = View.GONE
+                if (dialog.isShowing && sheetBinding.etNavDestination.text.toString().trim() == q) {
+                    renderSuggestionRows(results)
+                }
+            }
+        }
+
+        sheetBinding.ivNavVoiceSearch.setOnClickListener {
+            onHaptic()
+            onLaunchVoiceSearch { spoken ->
+                if (dialog.isShowing) {
+                    selectedExactTarget = null
+                    suppressNextSearch = false
+                    sheetBinding.etNavDestination.setText(spoken)
+                    sheetBinding.etNavDestination.setSelection(spoken.length)
+                }
+            }
+        }
+
+        if (initialInput.isNullOrBlank()) {
+            val cm = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val clipText = try {
+                cm?.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString()?.trim()
+            } catch (_: Exception) {
+                null
+            }
+            val parsedClip = if (!clipText.isNullOrBlank() && (
+                    clipText.contains("maps.app.goo.gl", ignoreCase = true) ||
+                        clipText.contains("google.com/maps", ignoreCase = true) ||
+                        clipText.startsWith("geo:", ignoreCase = true) ||
+                        Regex("""^\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\s*$""").matches(clipText)
+                    )
+            ) {
+                TftMapMathAndParser.parseSharedMapInput(clipText)
+            } else null
+
+            if (parsedClip != null && !parsedClip.label.equals(mapEngine.uiState.value.destinationLabel, ignoreCase = true)) {
+                sheetBinding.cardClipboardSuggestion.visibility = View.VISIBLE
+                sheetBinding.tvClipboardPinLabel.text = parsedClip.label.ifBlank { "Copied Map Pin" }
+                sheetBinding.cardClipboardSuggestion.setOnClickListener {
+                    onHaptic()
+                    sheetBinding.cardClipboardSuggestion.visibility = View.GONE
+                    if (parsedClip.lat != null && parsedClip.lng != null) {
+                        performStartExactTarget(
+                            PlaceSuggestion(
+                                title = parsedClip.label,
+                                subtitle = "Copied pin",
+                                lat = parsedClip.lat,
+                                lng = parsedClip.lng,
+                                source = "saved"
+                            ),
+                            autoDismissSheet = true
+                        )
+                    } else {
+                        performStartRoute(clipText!!, autoDismissSheet = true)
+                    }
+                }
+            }
+        }
 
         sheetBinding.etNavDestination.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 sheetBinding.ivNavClearInput.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
             }
-            override fun afterTextChanged(s: Editable?) {}
+            override fun afterTextChanged(s: Editable?) {
+                val text = s?.toString().orEmpty()
+                if (suppressNextSearch) {
+                    suppressNextSearch = false
+                    return
+                }
+                if (selectedExactTarget != null && !selectedExactTarget!!.title.equals(text.trim(), ignoreCase = true)) {
+                    selectedExactTarget = null
+                }
+                scheduleLivePlaceSearch(text)
+            }
         })
         sheetBinding.ivNavClearInput.setOnClickListener {
+            selectedExactTarget = null
             sheetBinding.etNavDestination.setText("")
         }
 
         val currentState = mapEngine.uiState.value
-        val isAlreadyRunning = currentState.routeActive || mapEngine.hasPendingRoute()
+        val isAlreadyRunning = tftEnabled && (currentState.routeActive || mapEngine.hasPendingRoute())
         if (isAlreadyRunning) {
             sheetBinding.cardNavPreview.visibility = View.VISIBLE
             sheetBinding.tvNavPreviewTitle.text = currentState.destinationLabel.ifBlank { "Active Route" }
@@ -383,68 +751,18 @@ class NavigationHubController(
             sheetBinding.btnStopTftRoute.visibility = View.VISIBLE
         }
 
-        fun performStartRoute(targetInput: String) {
-            val q = targetInput.trim()
-            if (q.isBlank()) {
-                onFeedback("Please enter a destination or address", true)
-                return
-            }
-            sheetBinding.cardNavPreview.visibility = View.VISIBLE
-            sheetBinding.pbNavResolving.visibility = View.VISIBLE
-            sheetBinding.tvNavPreviewTitle.text = q
-            sheetBinding.tvNavPreviewStats.text = "Resolving coordinates over mobile data..."
-            sheetBinding.btnStartTftRoute.isEnabled = false
-            sheetBinding.btnStopTftRoute.visibility = View.GONE
-
-            val wifiMgr = TftWifiMirrorManager.getInstance(activity)
-            BikeBleForegroundService.startForLocationNavigation(activity)
-            if (wifiMgr.mirrorState.value.status == TftMirrorStatus.IDLE) {
-                appSettings.tftMirrorMode = AppSettings.TFT_MODE_LIVE_MAP
-                if (isAccountTabVisible.value || isFullscreenShowing()) {
-                    wifiMgr.startLocalDebugPreview()
-                }
-            }
-
-            mapEngine.startRouteFromInput(q) { ok, message ->
-                activity.runOnUiThread {
-                    sheetBinding.pbNavResolving.visibility = View.GONE
-                    sheetBinding.btnStartTftRoute.isEnabled = true
-                    if (ok) {
-                        val state = mapEngine.uiState.value
-                        sheetBinding.tvNavPreviewTitle.text = state.destinationLabel.ifBlank { q }
-                        sheetBinding.tvNavPreviewStats.text = listOfNotNull(
-                            state.remainingDistanceText.ifBlank { null },
-                            state.remainingEtaText.ifBlank { null }
-                        ).joinToString(" • ").ifBlank { "Route ready" }
-                        sheetBinding.btnStopTftRoute.visibility = View.VISIBLE
-                        if (!isLocationEnabled()) {
-                            onFeedback("GPS is OFF — $message (turn ON Location for live tracking)", true)
-                        } else {
-                            onFeedback(message, false)
-                        }
-                        if (autoStart) {
-                            activity.lifecycleScope.launch {
-                                delay(1200)
-                                if (dialog.isShowing) dialog.dismiss()
-                            }
-                        }
-                    } else {
-                        sheetBinding.tvNavPreviewStats.text = message
-                        onFeedback(message, true)
-                    }
-                }
-            }
-        }
-
         fun refreshRecentList() {
-            val dp = { v: Int -> CockpitThemeApplier.dpToPx(activity, v) }
             sheetBinding.layoutRecentList.removeAllViews()
             val recents = TftMapMathAndParser.parseRecentDests(appSettings.navV2RecentDestsJson)
             if (recents.isEmpty()) {
                 val emptyTv = TextView(activity).apply {
-                    text = "No recent trips yet. Search or share from Google Maps."
+                    text = if (tftEnabled) {
+                        "No recent trips yet. Search above or tap Share → PulsarNav in Google Maps."
+                    } else {
+                        "No recent trips yet. Search above to start turn-by-turn navigation."
+                    }
                     textSize = 12f
-                    setTextColor(ContextCompat.getColor(activity, R.color.text_secondary))
+                    setTextColor(theme.textSecondaryColor)
                     setPadding(0, dp(4), 0, dp(8))
                 }
                 sheetBinding.layoutRecentList.addView(emptyTv)
@@ -460,13 +778,26 @@ class NavigationHubController(
                         isClickable = true
                         isFocusable = true
                         setBackgroundResource(R.drawable.rounded_box)
-                        backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(activity, R.color.surface_card))
+                        backgroundTintList = ColorStateList.valueOf(theme.cardColor)
                         setPadding(dp(12), dp(8), dp(12), dp(8))
                         setOnClickListener {
-                            sheetBinding.etNavDestination.setText(dest.name)
-                            sheetBinding.etNavDestination.setSelection(dest.name.length)
-                            if (tftEnabled) {
-                                performStartRoute(dest.name)
+                            onHaptic()
+                            if (tftEnabled && NavigationIntentLauncher.hasValidCoordinates(dest.lat, dest.lng)) {
+                                performStartExactTarget(
+                                    PlaceSuggestion(
+                                        title = dest.name,
+                                        subtitle = "Recent trip",
+                                        lat = dest.lat,
+                                        lng = dest.lng,
+                                        source = "recent"
+                                    ),
+                                    autoDismissSheet = true
+                                )
+                            } else if (tftEnabled) {
+                                suppressNextSearch = true
+                                sheetBinding.etNavDestination.setText(dest.name)
+                                sheetBinding.etNavDestination.setSelection(dest.name.length)
+                                performStartRoute(dest.name, autoDismissSheet = true)
                             } else {
                                 onLaunchNavigationDestination(dest.name)
                                 dialog.dismiss()
@@ -476,7 +807,7 @@ class NavigationHubController(
                     val icon = ImageView(activity).apply {
                         layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
                         setImageResource(R.drawable.ic_trips)
-                        imageTintList = ColorStateList.valueOf(ContextCompat.getColor(activity, R.color.wine_red_light))
+                        imageTintList = ColorStateList.valueOf(theme.accentColor)
                     }
                     val label = TextView(activity).apply {
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -486,22 +817,21 @@ class NavigationHubController(
                         textSize = 13f
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(ContextCompat.getColor(activity, R.color.text_primary))
+                        setTextColor(theme.textPrimaryColor)
                     }
                     val arrow = ImageView(activity).apply {
                         layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
                         setImageResource(R.drawable.ic_navigation)
-                        imageTintList = ColorStateList.valueOf(ContextCompat.getColor(activity, R.color.text_secondary))
+                        imageTintList = ColorStateList.valueOf(theme.textSecondaryColor)
                         rotation = 45f
                     }
                     row.addView(icon)
                     row.addView(label)
                     row.addView(arrow)
                     sheetBinding.layoutRecentList.addView(row)
-                    val space = View(activity).apply {
+                    sheetBinding.layoutRecentList.addView(View(activity).apply {
                         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6))
-                    }
-                    sheetBinding.layoutRecentList.addView(space)
+                    })
                 }
             }
         }
@@ -509,7 +839,7 @@ class NavigationHubController(
 
         fun startForActiveCluster(query: String) {
             if (tftEnabled) {
-                performStartRoute(query)
+                performStartRoute(query, autoDismissSheet = true)
             } else {
                 onLaunchNavigationDestination(query)
                 dialog.dismiss()
@@ -517,36 +847,59 @@ class NavigationHubController(
         }
 
         sheetBinding.chipNavHome.setOnClickListener {
-            val addr = appSettings.homeAddress.ifBlank { "Home" }
-            sheetBinding.etNavDestination.setText(addr)
-            sheetBinding.etNavDestination.setSelection(sheetBinding.etNavDestination.text.length)
-            if (addr != "Home" || !tftEnabled) startForActiveCluster(addr)
+            onHaptic()
+            if (tftEnabled && NavigationIntentLauncher.hasValidCoordinates(appSettings.homeLat, appSettings.homeLng)) {
+                val lbl = appSettings.homeAddress.trim().ifBlank { "Home" }
+                performStartExactTarget(
+                    PlaceSuggestion("Home", lbl, appSettings.homeLat, appSettings.homeLng, source = "saved"),
+                    autoDismissSheet = true
+                )
+            } else {
+                val addr = appSettings.homeAddress.ifBlank { "Home" }
+                suppressNextSearch = addr != "Home"
+                sheetBinding.etNavDestination.setText(addr)
+                sheetBinding.etNavDestination.setSelection(sheetBinding.etNavDestination.text.length)
+                if (addr != "Home" || !tftEnabled) startForActiveCluster(addr)
+            }
         }
         sheetBinding.chipNavWork.setOnClickListener {
-            val addr = appSettings.workAddress.ifBlank { "Work" }
-            sheetBinding.etNavDestination.setText(addr)
-            sheetBinding.etNavDestination.setSelection(sheetBinding.etNavDestination.text.length)
-            if (addr != "Work" || !tftEnabled) startForActiveCluster(addr)
+            onHaptic()
+            if (tftEnabled && NavigationIntentLauncher.hasValidCoordinates(appSettings.workLat, appSettings.workLng)) {
+                val lbl = appSettings.workAddress.trim().ifBlank { "Work" }
+                performStartExactTarget(
+                    PlaceSuggestion("Work", lbl, appSettings.workLat, appSettings.workLng, source = "saved"),
+                    autoDismissSheet = true
+                )
+            } else {
+                val addr = appSettings.workAddress.ifBlank { "Work" }
+                suppressNextSearch = addr != "Work"
+                sheetBinding.etNavDestination.setText(addr)
+                sheetBinding.etNavDestination.setSelection(sheetBinding.etNavDestination.text.length)
+                if (addr != "Work" || !tftEnabled) startForActiveCluster(addr)
+            }
         }
         sheetBinding.chipNavPetrol.setOnClickListener {
+            onHaptic()
             sheetBinding.etNavDestination.setText("Petrol Pump")
             sheetBinding.etNavDestination.setSelection(sheetBinding.etNavDestination.text.length)
-            startForActiveCluster("Petrol Pump")
+            if (!tftEnabled) startForActiveCluster("Petrol Pump")
         }
         sheetBinding.chipNavHospital.setOnClickListener {
+            onHaptic()
             sheetBinding.etNavDestination.setText("Hospital")
             sheetBinding.etNavDestination.setSelection(sheetBinding.etNavDestination.text.length)
-            startForActiveCluster("Hospital")
+            if (!tftEnabled) startForActiveCluster("Hospital")
         }
         sheetBinding.chipNavService.setOnClickListener {
+            onHaptic()
             sheetBinding.etNavDestination.setText("Bajaj Service Center")
             sheetBinding.etNavDestination.setSelection(sheetBinding.etNavDestination.text.length)
-            startForActiveCluster("Bajaj Service Center")
+            if (!tftEnabled) startForActiveCluster("Bajaj Service Center")
         }
 
         sheetBinding.btnStartTftRoute.setOnClickListener {
             onHaptic()
-            performStartRoute(sheetBinding.etNavDestination.text.toString())
+            performStartRoute(sheetBinding.etNavDestination.text.toString(), autoDismissSheet = true)
         }
 
         sheetBinding.etNavDestination.setOnEditorActionListener { _, actionId, _ ->
@@ -575,11 +928,19 @@ class NavigationHubController(
         }
 
         if (!initialInput.isNullOrBlank()) {
-            sheetBinding.etNavDestination.setText(initialInput)
-            sheetBinding.etNavDestination.setSelection(initialInput.length)
+            val parsedShared = TftMapMathAndParser.parseSharedMapInput(initialInput)
+            val cleanFieldText = parsedShared?.label?.takeIf {
+                it.isNotBlank() && !it.startsWith("http", ignoreCase = true)
+            } ?: initialInput
+            suppressNextSearch = true
+            sheetBinding.etNavDestination.setText(cleanFieldText)
+            sheetBinding.etNavDestination.setSelection(cleanFieldText.length)
             if (autoStart) {
-                performStartRoute(initialInput)
+                performStartRoute(initialInput, autoDismissSheet = true)
             }
+        } else {
+            sheetBinding.etNavDestination.requestFocus()
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         }
 
         dialog.show()

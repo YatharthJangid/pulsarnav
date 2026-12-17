@@ -1,12 +1,15 @@
 package com.pulsarnav.app.parser
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.util.Log
+import androidx.core.content.res.ResourcesCompat
 import com.pulsarnav.app.model.Maneuver
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -107,6 +110,7 @@ object ManeuverMatcher {
         }
     }
 
+    @SuppressLint("DiscouragedApi")
     @Synchronized
     private fun ensureBuilt() {
         if (templateBank != null) return
@@ -124,31 +128,32 @@ object ManeuverMatcher {
             val mapsContext = ctx.createPackageContext(GMAPS_PKG, Context.CONTEXT_IGNORE_SECURITY)
             val res: Resources = mapsContext.resources
 
-            for (name in NAMES) {
-                val id = res.getIdentifier(name, "drawable", GMAPS_PKG)
-                if (id == 0) continue
+            val bm = Bitmap.createBitmap(RENDER_SIZE, RENDER_SIZE, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bm)
+            try {
+                for (name in NAMES) {
+                    val id = res.getIdentifier(name, "drawable", GMAPS_PKG)
+                    if (id == 0) continue
 
-                val drawable: Drawable? = try {
-                    res.getDrawable(id, null)
-                } catch (_: Exception) {
-                    null
-                } ?: continue
+                    val drawable: Drawable = try {
+                        ResourcesCompat.getDrawable(res, id, null)
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
 
-                val bm = Bitmap.createBitmap(RENDER_SIZE, RENDER_SIZE, Bitmap.Config.ARGB_8888)
-                val normalized = try {
-                    val canvas = Canvas(bm)
-                    drawable?.setBounds(0, 0, RENDER_SIZE, RENDER_SIZE)
-                    drawable?.draw(canvas)
-                    normalize(bm)
-                } finally {
-                    bm.recycle()
+                    bm.eraseColor(Color.TRANSPARENT)
+                    drawable.setBounds(0, 0, RENDER_SIZE, RENDER_SIZE)
+                    drawable.draw(canvas)
+                    val normalized = normalize(bm)
+
+                    if (normalized != null) {
+                        builtTemplates.add(normalized)
+                        builtManeuvers.add(maneuverFor(name))
+                        builtNames.add(name)
+                    }
                 }
-
-                if (normalized != null) {
-                    builtTemplates.add(normalized)
-                    builtManeuvers.add(maneuverFor(name))
-                    builtNames.add(name)
-                }
+            } finally {
+                bm.recycle()
             }
             if (builtTemplates.isNotEmpty()) {
                 templateBank = TemplateBank(builtTemplates, builtManeuvers, builtNames)
@@ -254,32 +259,33 @@ object ManeuverMatcher {
             }
         }
 
-        val fg = BooleanArray(w * h)
+        // Reuse `pixels` in-place to hold foreground state (1 = fg, 0 = bg) without allocating `lum` or `fg` arrays.
         if (hasAlpha) {
             for (i in pixels.indices) {
-                fg[i] = ((pixels[i] ushr 24) and 0xFF) > 40
+                pixels[i] = if (((pixels[i] ushr 24) and 0xFF) > 40) 1 else 0
             }
         } else {
             var minL = 255
             var maxL = 0
-            val lum = IntArray(pixels.size)
             for (i in pixels.indices) {
-                val r = (pixels[i] shr 16) and 0xFF
-                val g = (pixels[i] shr 8) and 0xFF
-                val bl = pixels[i] and 0xFF
+                val p = pixels[i]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val bl = p and 0xFF
                 val l = (r * 77 + g * 151 + bl * 28) shr 8
-                lum[i] = l
+                pixels[i] = l
                 if (l < minL) minL = l
                 if (l > maxL) maxL = l
             }
             val mid = (minL + maxL) / 2
             var hi = 0
-            for (l in lum) {
+            for (l in pixels) {
                 if (l > mid) hi++
             }
             val brightIsFg = hi <= pixels.size / 2
             for (i in pixels.indices) {
-                fg[i] = if (brightIsFg) lum[i] > mid else lum[i] <= mid
+                val l = pixels[i]
+                pixels[i] = if (brightIsFg) (if (l > mid) 1 else 0) else (if (l <= mid) 1 else 0)
             }
         }
 
@@ -288,8 +294,9 @@ object ManeuverMatcher {
         var maxX = -1
         var maxY = -1
         for (y in 0 until h) {
+            val rowOffset = y * w
             for (x in 0 until w) {
-                if (fg[y * w + x]) {
+                if (pixels[rowOffset + x] != 0) {
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x
                     if (y < minY) minY = y
@@ -318,10 +325,11 @@ object ManeuverMatcher {
                 var tot = 0
                 for (y in y0 until y1) {
                     if (y >= h) break
+                    val rowOffset = y * w
                     for (x in x0 until x1) {
                         if (x >= w) break
                         tot++
-                        if (fg[y * w + x]) on++
+                        if (pixels[rowOffset + x] != 0) on++
                     }
                 }
                 out[j * GRID_SIZE + i] = tot > 0 && on * 2 >= tot

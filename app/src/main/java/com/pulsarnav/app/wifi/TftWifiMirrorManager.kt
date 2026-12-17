@@ -1,5 +1,6 @@
 package com.pulsarnav.app.wifi
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,8 +16,10 @@ import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -100,6 +103,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         private const val MAX_DOC_PREVIEW_BYTES = 60_000
 
         @Volatile
+        @SuppressLint("StaticFieldLeak")
         private var instance: TftWifiMirrorManager? = null
 
         fun getInstance(context: Context): TftWifiMirrorManager {
@@ -118,6 +122,11 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val appSettings = AppSettings.getInstance(context)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val workerThread = HandlerThread("TftWifiWorkerThread").apply { start() }
+    private val workerHandler = Handler(workerThread.looper)
+
+    private var mirrorWakeLock: PowerManager.WakeLock? = null
+    private var mirrorWifiLock: WifiManager.WifiLock? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val udpDispatcherExecutor = Executors.newSingleThreadExecutor { r ->
@@ -291,6 +300,62 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         return ok
     }
 
+    @Suppress("DEPRECATION")
+    private fun acquireMirrorLocks() {
+        try {
+            if (mirrorWakeLock == null) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                mirrorWakeLock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "PulsarNav:TftMirrorWakeLock"
+                )?.apply { setReferenceCounted(false) }
+            }
+            if (mirrorWakeLock?.isHeld == false) {
+                mirrorWakeLock?.acquire(12 * 60 * 60 * 1000L) // 12-hour safe upper bound
+                Log.d(TAG, "Dedicated screen-off WakeLock acquired for TFT Wi-Fi Mirror")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to acquire mirror WakeLock: ${e.message}")
+        }
+
+        try {
+            if (mirrorWifiLock == null) {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                // WIFI_MODE_FULL_HIGH_PERF prevents Android OS from putting Wi-Fi chip into DTIM sleep when screen locks
+                mirrorWifiLock = wm?.createWifiLock(
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    "PulsarNav:TftMirrorWifiLock"
+                )?.apply { setReferenceCounted(false) }
+            }
+            if (mirrorWifiLock?.isHeld == false) {
+                mirrorWifiLock?.acquire()
+                Log.d(TAG, "High-perf screen-off WifiLock acquired directly by TftWifiMirrorManager")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to acquire mirror WifiLock: ${e.message}")
+        }
+    }
+
+    private fun releaseMirrorLocks() {
+        try {
+            mirrorWakeLock?.let {
+                if (it.isHeld) it.release()
+            }
+            mirrorWakeLock = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release mirror WakeLock: ${e.message}")
+        }
+
+        try {
+            mirrorWifiLock?.let {
+                if (it.isHeld) it.release()
+            }
+            mirrorWifiLock = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release mirror WifiLock: ${e.message}")
+        }
+    }
+
     fun stopMirroring() {
         synchronized(sessionLock) {
             stopMirroringLocked()
@@ -298,8 +363,9 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
     }
 
     private fun stopMirroringLocked(preserveErrorState: Boolean = false) {
-        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable?.let { workerHandler.removeCallbacks(it) }
         reconnectRunnable = null
+        releaseMirrorLocks()
         isActiveSession.set(false)
         clusterStreamingEnabled.set(false)
         isLocalPreviewActive.set(false)
@@ -384,6 +450,46 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
             activePassword = password
             activeSourceMode = source
 
+            val existing = findAlreadyConnectedClusterWifi()
+            if (existing == null) {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                if (wm?.isWifiEnabled == false) {
+                    val err = "Wi-Fi is turned off. Turn on Wi-Fi in Android Settings to connect."
+                    com.pulsarnav.app.debug.DebugLogRepository.error("TFT_WIFI", "Mirror aborted: $err")
+                    _mirrorState.value = TftMirrorState(
+                        status = TftMirrorStatus.ERROR,
+                        source = source,
+                        ssid = ssid,
+                        errorMessage = err
+                    )
+                    return false
+                }
+
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    val err = "Join bike Wi-Fi hotspot \"$ssid\" in Android Settings first, then start mirror."
+                    com.pulsarnav.app.debug.DebugLogRepository.error("TFT_WIFI", "Mirror aborted: $err")
+                    _mirrorState.value = TftMirrorState(
+                        status = TftMirrorStatus.ERROR,
+                        source = source,
+                        ssid = ssid,
+                        errorMessage = err
+                    )
+                    return false
+                }
+
+                if (password.isBlank()) {
+                    val err = "Enter Bike VIN or SoftAP WPA2 Password in TFT Wi-Fi Config (or join \"$ssid\" via Android Settings)."
+                    com.pulsarnav.app.debug.DebugLogRepository.error("TFT_WIFI", "Mirror aborted: $err (ssid=$ssid)")
+                    _mirrorState.value = TftMirrorState(
+                        status = TftMirrorStatus.ERROR,
+                        source = source,
+                        ssid = ssid,
+                        errorMessage = err
+                    )
+                    return false
+                }
+            }
+
             val displayOk = if (source == TftMirrorSource.LIVE_SCREEN_CAST && projection != null) {
                 stopLiveMapIfUnused()
                 displayController.startLiveScreenCast(projection)
@@ -409,47 +515,13 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
 
             isActiveSession.set(true)
             clusterStreamingEnabled.set(true)
+            acquireMirrorLocks()
 
-            val existing = findAlreadyConnectedClusterWifi()
             if (existing != null) {
                 val (net, host) = existing
                 Log.i(TAG, "Adopting already-connected SoftAP Wi-Fi network toward $host")
                 onClusterWifiReady(net, host, ssid, source)
                 return true
-            }
-
-            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-            if (wm?.isWifiEnabled == false) {
-                stopMirroringLocked(preserveErrorState = true)
-                _mirrorState.value = TftMirrorState(
-                    status = TftMirrorStatus.ERROR,
-                    source = source,
-                    ssid = ssid,
-                    errorMessage = "Wi-Fi is turned off. Turn on Wi-Fi in Android Settings to connect."
-                )
-                return false
-            }
-
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                stopMirroringLocked(preserveErrorState = true)
-                _mirrorState.value = TftMirrorState(
-                    status = TftMirrorStatus.ERROR,
-                    source = source,
-                    ssid = ssid,
-                    errorMessage = "Join bike Wi-Fi hotspot \"$ssid\" in Android Settings first, then start mirror."
-                )
-                return false
-            }
-
-            if (password.isBlank()) {
-                stopMirroringLocked(preserveErrorState = true)
-                _mirrorState.value = TftMirrorState(
-                    status = TftMirrorStatus.ERROR,
-                    source = source,
-                    ssid = ssid,
-                    errorMessage = "Enter Bike VIN or SoftAP WPA2 Password in TFT Wi-Fi Settings (or join \"$ssid\" via Android Settings)."
-                )
-                return false
             }
 
             _mirrorState.value = TftMirrorState(
@@ -528,7 +600,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
             }
 
             registeredNetworkCallback = callback
-            connectivityManager.requestNetwork(request, callback, mainHandler, WIFI_REQUEST_TIMEOUT_MS)
+            connectivityManager.requestNetwork(request, callback, workerHandler, WIFI_REQUEST_TIMEOUT_MS)
         } catch (e: SecurityException) {
             registeredNetworkCallback = null
             Log.e(TAG, "Missing Wi-Fi permission for SoftAP request: ${e.message}")
@@ -549,7 +621,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
     }
 
     private fun scheduleSoftApRecovery() {
-        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable?.let { workerHandler.removeCallbacks(it) }
         val r = Runnable {
             synchronized(sessionLock) {
                 if (!isActiveSession.get() || activeNetwork != null) return@synchronized
@@ -563,7 +635,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
             }
         }
         reconnectRunnable = r
-        mainHandler.postDelayed(r, SOFTAP_RECONNECT_DELAY_MS)
+        workerHandler.postDelayed(r, SOFTAP_RECONNECT_DELAY_MS)
     }
 
     private fun onClusterWifiReady(
@@ -572,6 +644,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         ssid: String,
         source: TftMirrorSource
     ) {
+        acquireMirrorLocks()
         activeNetwork = network
         framesSentCounter.set(0L)
         fpsWindowStartMs = SystemClock.elapsedRealtime()
