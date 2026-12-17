@@ -215,7 +215,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="0% Tank Level • 0.0L / 12.0L"
+                        android:text="0/8 bars • 0.0L / 12.0L"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp"
                         android:textStyle="bold" />
@@ -229,15 +229,69 @@
                         android:textSize="11sp" />
                 </LinearLayout>
 
-                <com.google.android.material.progressindicator.LinearProgressIndicator
-                    android:id="@+id/progressFuelLevel"
+                <LinearLayout
+                    android:id="@+id/layoutCockpitFuelSegments"
                     android:layout_width="match_parent"
-                    android:layout_height="8dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:progress="0"
-                    app:indicatorColor="@color/wine_red"
-                    app:trackColor="@color/surface_border"
-                    app:trackCornerRadius="4dp" />
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/segCockpitBar1"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginEnd="2dp"
+                        android:layout_weight="1" />
+
+                    <View
+                        android:id="@+id/segCockpitBar2"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:layout_weight="1" />
+
+                    <View
+                        android:id="@+id/segCockpitBar3"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:layout_weight="1" />
+
+                    <View
+                        android:id="@+id/segCockpitBar4"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:layout_weight="1" />
+
+                    <View
+                        android:id="@+id/segCockpitBar5"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:layout_weight="1" />
+
+                    <View
+                        android:id="@+id/segCockpitBar6"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:layout_weight="1" />
+
+                    <View
+                        android:id="@+id/segCockpitBar7"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:layout_weight="1" />
+
+                    <View
+                        android:id="@+id/segCockpitBar8"
+                        android:layout_width="0dp"
+                        android:layout_height="10dp"
+                        android:layout_marginStart="2dp"
+                        android:layout_weight="1" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/tvTankReserveNote"
@@ -805,13 +859,13 @@
                         android:id="@+id/btnEmergencyHospitals"
                         style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="0dp"
-                        android:layout_height="@dimen/btn_height_secondary"
-                        android:layout_marginEnd="6dp"
+                        android:layout_height="54dp"
+                        android:layout_marginEnd="8dp"
                         android:layout_weight="1"
                         android:backgroundTint="@color/surface_elevated"
                         android:text="Nearest Hospitals"
                         android:textColor="@color/text_primary"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold"
                         app:cornerRadius="@dimen/btn_corner_radius"
                         app:strokeColor="@color/surface_border_subtle"
@@ -821,13 +875,13 @@
                         android:id="@+id/btnEmergencyAmbulance"
                         style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="0dp"
-                        android:layout_height="@dimen/btn_height_secondary"
-                        android:layout_marginStart="6dp"
+                        android:layout_height="54dp"
+                        android:layout_marginStart="8dp"
                         android:layout_weight="1"
                         android:backgroundTint="@color/wine_red_subtle"
                         android:text="108 / 112 SOS"
                         android:textColor="@color/wine_red_light"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold"
                         app:cornerRadius="@dimen/btn_corner_radius"
                         app:strokeColor="@color/wine_red_border"

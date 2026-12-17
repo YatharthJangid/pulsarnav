@@ -191,13 +191,14 @@ class AppSettings(context: Context) {
                 }
                 KEY_HOME_LAT, KEY_HOME_LNG, KEY_WORK_LAT, KEY_WORK_LNG,
                 KEY_FAV_PLACE_LAT, KEY_FAV_PLACE_LNG, KEY_SMS_REJECT_MESSAGE,
-                KEY_FUEL_SORT_ORDER ->
+                KEY_FUEL_SORT_ORDER, KEY_CLUSTER_CONSOLE_TYPE ->
                     RestoreAction.PutString(value.toString())
                 KEY_AUTO_PARK, KEY_RIDE_TRACKING, KEY_MEDIA_CONTROL, KEY_WHATSAPP_ALERTS,
                 KEY_MAINTENANCE_ALERTS, KEY_TELEMETRY_SYNC, KEY_TWO_WHEELER_MODE, KEY_AUTO_CONNECT,
                 KEY_DARK_MODE, KEY_IS_SETUP_COMPLETED, KEY_SKIP_CLUSTER_NAV_WHEN_HEADUNIT,
                 KEY_SMS_REJECT_ENABLED, KEY_TFT_MAP_HEADING_UP,
                 KEY_TFT_CAST_AUTO_OPEN_MAPS, KEY_TFT_CAST_FORCE_LANDSCAPE,
+                KEY_TFT_CAST_ALIGN_LEFT, KEY_AUTO_WIFI_MIRROR_ENABLED,
                 KEY_LCD_USE_GENERAL_V2 -> RestoreAction.PutBoolean(asBoolean())
                 else -> when (value) {
                     is Boolean -> RestoreAction.PutBoolean(value)

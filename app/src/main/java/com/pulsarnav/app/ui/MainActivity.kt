@@ -43,7 +43,9 @@ import androidx.core.widget.NestedScrollView
 import com.google.android.material.checkbox.MaterialCheckBox
 import kotlin.math.roundToInt
 import com.google.android.material.snackbar.Snackbar
+import com.pulsarnav.app.data.AppUpdateChecker
 import com.pulsarnav.app.data.DataVaultManager
+import com.pulsarnav.app.data.UpdateCheckResult
 import com.pulsarnav.app.maintenance.FuelEntry
 import com.pulsarnav.app.maintenance.FuelFillType
 import com.pulsarnav.app.maintenance.FuelPromptType
@@ -84,6 +86,7 @@ import com.pulsarnav.app.databinding.ActivityMainBinding
 import com.pulsarnav.app.debug.DebugLogRepository
 import com.pulsarnav.app.location.ParkingManager
 import com.pulsarnav.app.maintenance.FuelEconomyCalculator
+import com.pulsarnav.app.maintenance.FuelSegmentGauge
 import com.pulsarnav.app.maintenance.FuelLogManager
 import com.pulsarnav.app.maintenance.FuelSortOrder
 import com.pulsarnav.app.maintenance.MaintenanceManager
@@ -377,6 +380,7 @@ class MainActivity : AppCompatActivity() {
         updateQuickNavButtons()
         updateFuelPriceUi()
         binding.tabAccount.tvAppVersionTitle.text = "PulsarNav Companion v${com.pulsarnav.app.BuildConfig.VERSION_NAME}"
+        setupAppUpdateChecker()
 
         binding.root.post {
             if (!appSettings.isSetupCompleted) {
@@ -888,16 +892,32 @@ class MainActivity : AppCompatActivity() {
         val tankMax = model.tankCapacityLiters
         val reserveMax = model.reserveCapacityLiters
 
-        if (dteKm <= 0 && fuelPercent <= 0) {
+        val cockpitFuelSegments = listOf(
+            binding.tabCockpit.segCockpitBar1,
+            binding.tabCockpit.segCockpitBar2,
+            binding.tabCockpit.segCockpitBar3,
+            binding.tabCockpit.segCockpitBar4,
+            binding.tabCockpit.segCockpitBar5,
+            binding.tabCockpit.segCockpitBar6,
+            binding.tabCockpit.segCockpitBar7,
+            binding.tabCockpit.segCockpitBar8
+        )
+        val filledBars = FuelSegmentGauge.barsForLiters(
+            fuelLiters,
+            tankMax.toFloat(),
+            reserveMax.toFloat()
+        )
+
+        if (dteKm <= 0 && fuelPercent <= 0 && filledBars <= 0) {
             binding.tabCockpit.tvProjectedRange.text = "--"
             binding.tabCockpit.tvDteSubtext.text = "Tap to sync"
-            binding.tabCockpit.tvFuelLevelText.text = "0% Tank Level • 0.0L / ${formatDecimal(tankMax)}L"
-            binding.tabCockpit.progressFuelLevel.progress = 0
+            binding.tabCockpit.tvFuelLevelText.text = "0/${FuelSegmentGauge.TOTAL_SEGMENTS} bars • 0.0L / ${formatDecimal(tankMax)}L"
+            CockpitThemeApplier.applyFuelSegments(this, cockpitFuelSegments, 0, currentTheme, cornerDp = 4)
         } else {
             binding.tabCockpit.tvProjectedRange.text = if (dteKm > 0) dteKm.toString() else "--"
             binding.tabCockpit.tvDteSubtext.text = "~${formatDecimal(fuelLiters.toDouble())}L in tank"
-            binding.tabCockpit.tvFuelLevelText.text = "${fuelPercent}% Tank Level • ${formatDecimal(fuelLiters.toDouble())}L / ${formatDecimal(tankMax)}L"
-            binding.tabCockpit.progressFuelLevel.progress = fuelPercent
+            binding.tabCockpit.tvFuelLevelText.text = "${filledBars}/${FuelSegmentGauge.TOTAL_SEGMENTS} bars • ${formatDecimal(fuelLiters.toDouble())}L / ${formatDecimal(tankMax)}L"
+            CockpitThemeApplier.applyFuelSegments(this, cockpitFuelSegments, filledBars, currentTheme, cornerDp = 4)
         }
 
         // Unified Odometer & Mileage metrics across Home and Account tabs
@@ -1067,26 +1087,27 @@ class MainActivity : AppCompatActivity() {
         val model = appSettings.getActiveBikeProfile()
         val tankMax = model.tankCapacityLiters.toFloat().coerceAtLeast(1.0f)
         val reserveL = model.reserveCapacityLiters.toFloat().coerceIn(0.5f, tankMax)
-        val quarterL = (tankMax * 0.25f)
-        val halfL = (tankMax * 0.50f)
         val estMileage = fuelLogManager.stats.value.averageKmpl.takeIf { it > 0.0 } ?: 35.0
 
         val etDte = sheetView.findViewById<EditText>(R.id.etRecalibrateDte)
         val etOdo = sheetView.findViewById<EditText>(R.id.etRecalibrateOdo)
         val etFuel = sheetView.findViewById<EditText>(R.id.etRecalibrateFuelLiters)
         val tvFuelSub = sheetView.findViewById<TextView>(R.id.tvRecalibrateFuelSubtitle)
+        val tvBarReadout = sheetView.findViewById<TextView>(R.id.tvRecalibrateBarReadout)
         listOfNotNull(etDte, etOdo, etFuel).forEach { applyThemeToEditText(it) }
-        val chipReserve = sheetView.findViewById<MaterialButton>(R.id.chipPresetReserve)
-        val chipQuarter = sheetView.findViewById<MaterialButton>(R.id.chipPresetQuarter)
-        val chipHalf = sheetView.findViewById<MaterialButton>(R.id.chipPresetHalf)
-        val chipFull = sheetView.findViewById<MaterialButton>(R.id.chipPresetFull)
+        val segmentViews = listOfNotNull(
+            sheetView.findViewById<View>(R.id.segFuelBar1),
+            sheetView.findViewById<View>(R.id.segFuelBar2),
+            sheetView.findViewById<View>(R.id.segFuelBar3),
+            sheetView.findViewById<View>(R.id.segFuelBar4),
+            sheetView.findViewById<View>(R.id.segFuelBar5),
+            sheetView.findViewById<View>(R.id.segFuelBar6),
+            sheetView.findViewById<View>(R.id.segFuelBar7),
+            sheetView.findViewById<View>(R.id.segFuelBar8)
+        )
         val btnSave = sheetView.findViewById<MaterialButton>(R.id.btnSaveRecalibration)
 
-        tvFuelSub?.text = "Quick select from cluster fuel bars or enter liters (Total ${formatDecimal(tankMax.toDouble())}L)"
-        chipReserve?.text = "Reserve\n(${formatDecimal(reserveL.toDouble())}L)"
-        chipQuarter?.text = "1/4 Tank\n(${formatDecimal(quarterL.toDouble())}L)"
-        chipHalf?.text = "1/2 Tank\n(${formatDecimal(halfL.toDouble())}L)"
-        chipFull?.text = "Full\n(${formatDecimal(tankMax.toDouble())}L)"
+        tvFuelSub?.text = "Tap the cluster fuel bar (1–8) or enter liters (Total ${formatDecimal(tankMax.toDouble())}L, Res ${formatDecimal(reserveL.toDouble())}L)"
 
         val currentOdo = maintenanceManager.status.value.totalOdometerKm
         val currentDte = appSettings.projectedDteKm
@@ -1101,30 +1122,17 @@ class MainActivity : AppCompatActivity() {
         btnSave?.backgroundTintList = ColorStateList.valueOf(currentTheme.primaryColor)
         btnSave?.setTextColor(currentTheme.onPrimaryColor)
 
-        val updatePresetChips = { selectedLiters: Float ->
-            val presets = listOf(
-                chipReserve to reserveL,
-                chipQuarter to quarterL,
-                chipHalf to halfL,
-                chipFull to tankMax
+        val renderSegments = { selectedLiters: Float ->
+            val filledBars = FuelSegmentGauge.barsForLiters(selectedLiters, tankMax, reserveL)
+            CockpitThemeApplier.applyFuelSegments(this, segmentViews, filledBars, currentTheme, cornerDp = 6)
+            val displayLiters = selectedLiters.coerceIn(0f, tankMax)
+            tvBarReadout?.text = "$filledBars/${FuelSegmentGauge.TOTAL_SEGMENTS} bars • ~${formatDecimal(displayLiters.toDouble())}L"
+            tvBarReadout?.setTextColor(
+                if (filledBars == 1) Color.parseColor("#FFB300") else currentTheme.textSecondaryColor
             )
-            for ((chip, lit) in presets) {
-                if (chip != null) {
-                    val isSelected = Math.abs(selectedLiters - lit) < 0.15f
-                    if (isSelected) {
-                        chip.backgroundTintList = ColorStateList.valueOf(currentTheme.subtleColor)
-                        chip.strokeColor = ColorStateList.valueOf(currentTheme.accentColor)
-                        chip.setTextColor(currentTheme.accentColor)
-                    } else {
-                        chip.backgroundTintList = ColorStateList.valueOf(currentTheme.cardColor)
-                        chip.strokeColor = ColorStateList.valueOf(currentTheme.cardBorderColor)
-                        chip.setTextColor(currentTheme.textSecondaryColor)
-                    }
-                }
-            }
         }
 
-        updatePresetChips(appSettings.fuelLevelLiters)
+        renderSegments(appSettings.fuelLevelLiters)
 
         val autoFillDteIfEmpty = { litersSelected: Float ->
             val current = etDte?.text?.toString()?.trim().orEmpty()
@@ -1133,30 +1141,29 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        chipReserve?.setOnClickListener {
-            provideHapticFeedback()
-            etFuel?.setText(formatDecimal(reserveL.toDouble()))
-            autoFillDteIfEmpty(reserveL)
-            updatePresetChips(reserveL)
+        var isUpdatingFuelFromSegment = false
+        segmentViews.forEachIndexed { index, segView ->
+            val barNumber = index + 1
+            segView.setOnClickListener {
+                provideHapticFeedback()
+                val liters = FuelSegmentGauge.litersForBar(barNumber, tankMax, reserveL)
+                isUpdatingFuelFromSegment = true
+                etFuel?.setText(formatDecimal(liters.toDouble()))
+                isUpdatingFuelFromSegment = false
+                autoFillDteIfEmpty(liters)
+                renderSegments(liters)
+            }
         }
-        chipQuarter?.setOnClickListener {
-            provideHapticFeedback()
-            etFuel?.setText(formatDecimal(quarterL.toDouble()))
-            autoFillDteIfEmpty(quarterL)
-            updatePresetChips(quarterL)
-        }
-        chipHalf?.setOnClickListener {
-            provideHapticFeedback()
-            etFuel?.setText(formatDecimal(halfL.toDouble()))
-            autoFillDteIfEmpty(halfL)
-            updatePresetChips(halfL)
-        }
-        chipFull?.setOnClickListener {
-            provideHapticFeedback()
-            etFuel?.setText(formatDecimal(tankMax.toDouble()))
-            autoFillDteIfEmpty(tankMax)
-            updatePresetChips(tankMax)
-        }
+
+        etFuel?.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (isUpdatingFuelFromSegment) return
+                val entered = s?.toString()?.toFloatOrNull() ?: 0f
+                renderSegments(entered)
+            }
+        })
 
         btnSave?.setOnClickListener {
             provideHapticFeedback()
@@ -3327,6 +3334,57 @@ class MainActivity : AppCompatActivity() {
                 val expand = content.visibility != View.VISIBLE
                 content.visibility = if (expand) View.VISIBLE else View.GONE
                 chevron.animate().rotation(if (expand) 180f else 0f).setDuration(150L).start()
+            }
+        }
+    }
+
+    private fun setupAppUpdateChecker() {
+        val btnCheck = binding.tabAccount.btnCheckUpdates
+        val tvStatus = binding.tabAccount.tvUpdateStatus
+        var pendingDownloadUrl: String? = null
+
+        btnCheck.setOnClickListener {
+            provideHapticFeedback()
+            val readyUrl = pendingDownloadUrl
+            if (readyUrl != null) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(readyUrl)))
+                } catch (e: Exception) {
+                    showFeedback("Unable to open browser: ${e.message}", isAlert = true)
+                }
+                return@setOnClickListener
+            }
+
+            btnCheck.isEnabled = false
+            btnCheck.text = "Checking..."
+            tvStatus.visibility = View.VISIBLE
+            tvStatus.text = "Checking GitHub releases..."
+            tvStatus.setTextColor(currentTheme.textSecondaryColor)
+
+            lifecycleScope.launch {
+                val result = AppUpdateChecker.checkLatestRelease(com.pulsarnav.app.BuildConfig.VERSION_NAME)
+                btnCheck.isEnabled = true
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        pendingDownloadUrl = result.downloadUrl
+                        btnCheck.text = "Download v${result.latestVersion}"
+                        CockpitThemeApplier.stylePrimaryFilledButton(btnCheck, currentTheme)
+                        tvStatus.text = "Update available: v${result.latestVersion} (installed v${result.currentVersion}). Tap to download."
+                        tvStatus.setTextColor(currentTheme.accentColor)
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        btnCheck.text = "Check for Updates"
+                        CockpitThemeApplier.styleSubtleOutlinedButton(btnCheck, currentTheme)
+                        tvStatus.text = "Up to date (v${result.latestVersion})."
+                        tvStatus.setTextColor(currentTheme.textSecondaryColor)
+                    }
+                    is UpdateCheckResult.Error -> {
+                        btnCheck.text = "Check for Updates"
+                        CockpitThemeApplier.styleSubtleOutlinedButton(btnCheck, currentTheme)
+                        tvStatus.text = "Update check failed: ${result.message}"
+                        tvStatus.setTextColor(currentTheme.textTertiaryColor)
+                    }
+                }
             }
         }
     }

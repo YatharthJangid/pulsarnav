@@ -197,4 +197,23 @@ class FuelEconomyCalculatorTest {
         )
         assertEquals(FuelPromptType.SYNC_STALE_OR_PARTIAL, estPrompt.type)
     }
+
+    @Test
+    fun `FuelSegmentGauge maps 8 bars with reserve anchor and round-trips cleanly`() {
+        val tankMax = 12.0f
+        val reserve = 2.4f
+
+        assertEquals(0f, FuelSegmentGauge.litersForBar(0, tankMax, reserve), 0.001f)
+        assertEquals(2.4f, FuelSegmentGauge.litersForBar(1, tankMax, reserve), 0.001f)
+        assertEquals(12.0f, FuelSegmentGauge.litersForBar(8, tankMax, reserve), 0.001f)
+
+        for (bar in 1..FuelSegmentGauge.TOTAL_SEGMENTS) {
+            val liters = FuelSegmentGauge.litersForBar(bar, tankMax, reserve)
+            assertEquals(bar, FuelSegmentGauge.barsForLiters(liters, tankMax, reserve))
+        }
+
+        assertEquals(0, FuelSegmentGauge.barsForLiters(0f, tankMax, reserve))
+        assertEquals(1, FuelSegmentGauge.barsForLiters(1.2f, tankMax, reserve))
+        assertEquals(8, FuelSegmentGauge.barsForLiters(12.5f, tankMax, reserve))
+    }
 }

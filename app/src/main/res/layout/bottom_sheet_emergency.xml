@@ -76,7 +76,7 @@
         android:id="@+id/cardSosSendSms"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="10dp"
+        android:layout_marginBottom="12dp"
         android:clickable="true"
         android:focusable="true"
         android:foreground="?attr/selectableItemBackground"
@@ -90,7 +90,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="14dp">
+            android:padding="18dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -122,7 +122,7 @@
                         android:layout_height="wrap_content"
                         android:text="Send SOS Alert SMS + GPS Pin"
                         android:textColor="@color/text_primary"
-                        android:textSize="14sp"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -132,7 +132,7 @@
                         android:layout_marginTop="1dp"
                         android:text="Configure ICE number to send GPS alert"
                         android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
 
                 <TextView
@@ -141,11 +141,11 @@
                     android:layout_height="wrap_content"
                     android:background="@drawable/pill_badge"
                     android:backgroundTint="@color/wine_red"
-                    android:paddingHorizontal="10dp"
-                    android:paddingVertical="5dp"
+                    android:paddingHorizontal="14dp"
+                    android:paddingVertical="8dp"
                     android:text="SEND SOS"
                     android:textColor="@color/on_primary"
-                    android:textSize="11sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -181,12 +181,13 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
+            android:minHeight="72dp"
             android:orientation="horizontal"
-            android:padding="14dp">
+            android:padding="18dp">
 
             <TextView
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:background="@drawable/circle_dot"
                 android:backgroundTint="@color/wine_red_subtle"
                 android:gravity="center"
@@ -208,7 +209,7 @@
                     android:layout_height="wrap_content"
                     android:text="108 — Medical Ambulance"
                     android:textColor="@color/wine_red_light"
-                    android:textSize="14sp"
+                    android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -218,7 +219,7 @@
                     android:layout_marginTop="1dp"
                     android:text="Toll-free 24x7 Government Emergency SOS"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <TextView
@@ -226,11 +227,11 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/pill_badge"
                 android:backgroundTint="@color/wine_red_subtle"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
                 android:text="DIAL"
                 android:textColor="@color/wine_red_light"
-                android:textSize="11sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -254,12 +255,13 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
+            android:minHeight="72dp"
             android:orientation="horizontal"
-            android:padding="14dp">
+            android:padding="18dp">
 
             <TextView
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:background="@drawable/circle_dot"
                 android:backgroundTint="@color/surface_elevated"
                 android:gravity="center"
@@ -281,7 +283,7 @@
                     android:layout_height="wrap_content"
                     android:text="112 — National Emergency Helpline"
                     android:textColor="@color/text_primary"
-                    android:textSize="14sp"
+                    android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -291,7 +293,7 @@
                     android:layout_marginTop="1dp"
                     android:text="Police, Medical &amp; Disaster Response (All India)"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <TextView
@@ -299,11 +301,11 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/pill_badge"
                 android:backgroundTint="@color/surface_elevated"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
                 android:text="DIAL"
                 android:textColor="@color/text_primary"
-                android:textSize="11sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -354,7 +356,7 @@
                     android:layout_height="wrap_content"
                     android:text="Call In Case of Emergency (ICE)"
                     android:textColor="@color/text_primary"
-                    android:textSize="14sp"
+                    android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -364,7 +366,7 @@
                     android:layout_marginTop="1dp"
                     android:text="Configure in Medical Profile"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <TextView
@@ -373,11 +375,11 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/pill_badge"
                 android:backgroundTint="@color/surface_elevated"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
                 android:text="CALL"
                 android:textColor="@color/text_primary"
-                android:textSize="11sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -387,7 +389,7 @@
         android:id="@+id/cardFindHospitals"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="10dp"
+        android:layout_marginBottom="12dp"
         android:clickable="true"
         android:focusable="true"
         android:foreground="?attr/selectableItemBackground"
@@ -401,12 +403,13 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
+            android:minHeight="72dp"
             android:orientation="horizontal"
-            android:padding="14dp">
+            android:padding="18dp">
 
             <TextView
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:background="@drawable/circle_dot"
                 android:backgroundTint="@color/surface_elevated"
                 android:gravity="center"
@@ -427,7 +430,7 @@
                     android:layout_height="wrap_content"
                     android:text="Nearest Hospitals &amp; Trauma Centers"
                     android:textColor="@color/text_primary"
-                    android:textSize="14sp"
+                    android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -436,7 +439,7 @@
                     android:layout_marginTop="1dp"
                     android:text="Launch Google Maps with Emergency Route"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <TextView
@@ -497,10 +500,13 @@
                     android:id="@+id/btnEditMedicalProfile"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:padding="4dp"
+                    android:gravity="center_vertical"
+                    android:minHeight="44dp"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="8dp"
                     android:text="Edit Medical ID"
                     android:textColor="@color/wine_red_light"
-                    android:textSize="12sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>
 

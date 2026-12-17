@@ -84,4 +84,29 @@ class AppSettingsRestoreTest {
             AppSettings.coerceRestoreValue(AppSettings.KEY_DOC_RC_PATH, "/data/user/0/rc.jpg") { true }
         )
     }
+
+    @Test
+    fun coerceRestoreValue_preservesRecentClusterFuelAndChecklistFields() {
+        assertEquals(
+            RestoreAction.PutString(AppSettings.CLUSTER_CONSOLE_LCD),
+            AppSettings.coerceRestoreValue(AppSettings.KEY_CLUSTER_CONSOLE_TYPE, "lcd") { false }
+        )
+        assertEquals(
+            RestoreAction.PutFloat(7.9f),
+            AppSettings.coerceRestoreValue(AppSettings.KEY_FUEL_LITERS, 7.9) { false }
+        )
+        assertEquals(
+            RestoreAction.PutBoolean(true),
+            AppSettings.coerceRestoreValue(AppSettings.KEY_AUTO_WIFI_MIRROR_ENABLED, "true") { false }
+        )
+        assertEquals(
+            RestoreAction.PutBoolean(false),
+            AppSettings.coerceRestoreValue(AppSettings.KEY_TFT_CAST_ALIGN_LEFT, 0) { false }
+        )
+        val issuesJson = """[{"id":"1","title":"Chain tension","isResolved":false}]"""
+        assertEquals(
+            RestoreAction.PutString(issuesJson),
+            AppSettings.coerceRestoreValue(AppSettings.KEY_BIKE_ISSUES_JSON, issuesJson) { false }
+        )
+    }
 }

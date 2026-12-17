@@ -129,14 +129,15 @@
             android:id="@+id/btnTopSos"
             style="@style/Widget.PulsarNav.CardHeaderButton"
             android:layout_width="wrap_content"
-            android:layout_height="@dimen/btn_height_compact"
+            android:layout_height="44dp"
+            android:minWidth="68dp"
             android:backgroundTint="@color/wine_red_subtle"
             android:letterSpacing="0.04"
-            android:paddingHorizontal="16dp"
+            android:paddingHorizontal="18dp"
             android:text="@string/action_sos"
             android:textColor="@color/wine_red_light"
-            android:textSize="13sp"
-            app:cornerRadius="20dp"
+            android:textSize="14sp"
+            app:cornerRadius="22dp"
             app:strokeColor="@color/wine_red_border" />
     </LinearLayout>
 

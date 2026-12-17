@@ -14,6 +14,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.pulsarnav.app.data.AppSettings
 import com.pulsarnav.app.databinding.ActivityMainBinding
+import com.pulsarnav.app.maintenance.FuelSegmentGauge
 import java.util.Locale
 
 object CockpitThemeApplier {
@@ -81,13 +82,13 @@ object CockpitThemeApplier {
         view.setPadding(pl, pt, pr, pb)
     }
 
-    private fun styleSubtleOutlinedButton(btn: MaterialButton, theme: CockpitTheme) {
+    fun styleSubtleOutlinedButton(btn: MaterialButton, theme: CockpitTheme) {
         btn.backgroundTintList = ColorStateList.valueOf(theme.subtleColor)
         btn.strokeColor = ColorStateList.valueOf(theme.borderColor)
         btn.setTextColor(theme.accentColor)
     }
 
-    private fun stylePrimaryFilledButton(btn: MaterialButton, theme: CockpitTheme) {
+    fun stylePrimaryFilledButton(btn: MaterialButton, theme: CockpitTheme) {
         btn.backgroundTintList = ColorStateList.valueOf(theme.primaryColor)
         btn.setTextColor(theme.onPrimaryColor)
     }
@@ -279,8 +280,23 @@ object CockpitThemeApplier {
         cockpit.tvProjectedRange.setTextColor(theme.accentColor)
         cockpit.tvDteSubtext.setTextColor(theme.accentColor)
         styleSubtleOutlinedButton(cockpit.btnRecalibrateCluster, theme)
-        cockpit.progressFuelLevel.setIndicatorColor(theme.primaryColor)
-        cockpit.progressFuelLevel.trackColor = theme.cardBorderColor
+        val fuelProfile = appSettings.getActiveBikeProfile()
+        val cockpitFuelSegments = listOf(
+            cockpit.segCockpitBar1,
+            cockpit.segCockpitBar2,
+            cockpit.segCockpitBar3,
+            cockpit.segCockpitBar4,
+            cockpit.segCockpitBar5,
+            cockpit.segCockpitBar6,
+            cockpit.segCockpitBar7,
+            cockpit.segCockpitBar8
+        )
+        val filledBars = FuelSegmentGauge.barsForLiters(
+            appSettings.fuelLevelLiters,
+            fuelProfile.tankCapacityLiters.toFloat(),
+            fuelProfile.reserveCapacityLiters.toFloat()
+        )
+        applyFuelSegments(context, cockpitFuelSegments, filledBars, theme, cornerDp = 4)
 
         cockpit.tvQuickHomeTitle.setTextColor(theme.accentColor)
         cockpit.tvQuickWorkTitle.setTextColor(theme.accentColor)
@@ -434,7 +450,8 @@ object CockpitThemeApplier {
             account.labsTftDebug.btnTftDbgRecenter, account.labsTftDebug.btnTftDbgDaylight,
             account.labsTftDebug.btnTftDbgMotion, account.labsTftDebug.btnTftDbgHitboxes,
             account.labsTftDebug.btnLogPauseResume, account.labsTftDebug.btnLogCopy,
-            account.labsTftDebug.btnLogShare, account.labsTftDebug.btnLogClear
+            account.labsTftDebug.btnLogShare, account.labsTftDebug.btnLogClear,
+            account.btnCheckUpdates
         ).forEach { styleSubtleOutlinedButton(it, theme) }
 
         account.labsTftDebug.pbTftJpegBudget.progressTintList = ColorStateList.valueOf(theme.primaryColor)
@@ -473,5 +490,30 @@ object CockpitThemeApplier {
         val navColorList = ColorStateList(switchStates, intArrayOf(theme.accentColor, theme.textTertiaryColor))
         binding.bottomNav.itemIconTintList = navColorList
         binding.bottomNav.itemTextColor = navColorList
+    }
+
+    fun applyFuelSegments(
+        context: Context,
+        segmentViews: List<View>,
+        filledBars: Int,
+        theme: CockpitTheme,
+        cornerDp: Int = 4
+    ) {
+        val radiusPx = dpToPx(context, cornerDp).toFloat()
+        val reserveAmber = Color.parseColor("#FFB300")
+        segmentViews.forEachIndexed { index, view ->
+            val barNumber = index + 1
+            val isFilled = barNumber <= filledBars
+            val fillColor = when {
+                !isFilled -> theme.cardBorderColor
+                filledBars == 1 && barNumber == 1 -> reserveAmber
+                else -> theme.primaryColor
+            }
+            view.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radiusPx
+                setColor(fillColor)
+            }
+        }
     }
 }

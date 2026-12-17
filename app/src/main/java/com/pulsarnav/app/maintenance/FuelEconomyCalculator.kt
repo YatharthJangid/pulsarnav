@@ -384,3 +384,39 @@ object FuelEconomyCalculator {
         }
     }
 }
+
+/**
+ * Maps between the 8-segment fuel gauge on Bajaj segmented LCD clusters and tank liters.
+ *
+ * Segment 1 anchors to the cluster's reserve threshold, segment 8 anchors to full tank
+ * capacity, and segments 2..7 are evenly spaced between reserve and full.
+ */
+object FuelSegmentGauge {
+    const val TOTAL_SEGMENTS = 8
+
+    fun litersForBar(bar: Int, tankMaxLiters: Float, reserveLiters: Float): Float {
+        if (tankMaxLiters <= 0f) return 0f
+        val safeReserve = reserveLiters.coerceIn(0f, tankMaxLiters)
+        return when (val clampedBar = bar.coerceIn(0, TOTAL_SEGMENTS)) {
+            0 -> 0f
+            1 -> safeReserve
+            TOTAL_SEGMENTS -> tankMaxLiters
+            else -> {
+                val fraction = (clampedBar - 1).toFloat() / (TOTAL_SEGMENTS - 1).toFloat()
+                safeReserve + fraction * (tankMaxLiters - safeReserve)
+            }
+        }
+    }
+
+    fun barsForLiters(liters: Float, tankMaxLiters: Float, reserveLiters: Float): Int {
+        if (liters <= 0.05f || tankMaxLiters <= 0f) return 0
+        val safeReserve = reserveLiters.coerceIn(0f, tankMaxLiters)
+        if (liters >= tankMaxLiters - 0.05f) return TOTAL_SEGMENTS
+        if (liters <= safeReserve) return 1
+        val span = tankMaxLiters - safeReserve
+        if (span <= 0.01f) return TOTAL_SEGMENTS
+        val normalized = ((liters - safeReserve) / span).coerceIn(0f, 1f)
+        return (1 + kotlin.math.round(normalized * (TOTAL_SEGMENTS - 1)).toInt())
+            .coerceIn(1, TOTAL_SEGMENTS)
+    }
+}

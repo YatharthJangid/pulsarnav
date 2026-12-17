@@ -145,87 +145,106 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
         android:layout_marginBottom="8dp"
-        android:text="Quick select from cluster fuel bars or enter liters"
+        android:text="Tap the cluster fuel bar (1–8) or enter liters"
         android:textColor="@color/text_tertiary"
         android:textSize="11sp" />
 
     <LinearLayout
+        android:id="@+id/layoutRecalibrateSegments"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/chipPresetReserve"
-            style="@style/Widget.Material3.Button.TonalButton"
+        <View
+            android:id="@+id/segFuelBar1"
             android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_marginEnd="4dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="3dp"
             android:layout_weight="1"
-            android:backgroundTint="@color/surface_card"
-            android:paddingHorizontal="2dp"
-            android:paddingVertical="2dp"
-            android:text="Res\n2.4L"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            app:cornerRadius="10dp"
-            app:strokeColor="@color/surface_border"
-            app:strokeWidth="1dp" />
+            android:clickable="true"
+            android:contentDescription="Segment 1 of 8 (Reserve)"
+            android:focusable="true" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/chipPresetQuarter"
-            style="@style/Widget.Material3.Button.TonalButton"
+        <View
+            android:id="@+id/segFuelBar2"
             android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_marginHorizontal="2dp"
+            android:layout_height="44dp"
+            android:layout_marginHorizontal="3dp"
             android:layout_weight="1"
-            android:backgroundTint="@color/surface_card"
-            android:paddingHorizontal="2dp"
-            android:paddingVertical="2dp"
-            android:text="1/4\n3.0L"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            app:cornerRadius="10dp"
-            app:strokeColor="@color/surface_border"
-            app:strokeWidth="1dp" />
+            android:clickable="true"
+            android:contentDescription="Segment 2 of 8"
+            android:focusable="true" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/chipPresetHalf"
-            style="@style/Widget.Material3.Button.TonalButton"
+        <View
+            android:id="@+id/segFuelBar3"
             android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_marginHorizontal="2dp"
+            android:layout_height="44dp"
+            android:layout_marginHorizontal="3dp"
             android:layout_weight="1"
-            android:backgroundTint="@color/surface_card"
-            android:paddingHorizontal="2dp"
-            android:paddingVertical="2dp"
-            android:text="1/2\n6.0L"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            app:cornerRadius="10dp"
-            app:strokeColor="@color/surface_border"
-            app:strokeWidth="1dp" />
+            android:clickable="true"
+            android:contentDescription="Segment 3 of 8"
+            android:focusable="true" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/chipPresetFull"
-            style="@style/Widget.Material3.Button.TonalButton"
+        <View
+            android:id="@+id/segFuelBar4"
             android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
+            android:layout_height="44dp"
+            android:layout_marginHorizontal="3dp"
             android:layout_weight="1"
-            android:backgroundTint="@color/surface_card"
-            android:paddingHorizontal="2dp"
-            android:paddingVertical="2dp"
-            android:text="Full\n12.0L"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp"
-            android:textStyle="bold"
-            app:cornerRadius="10dp"
-            app:strokeColor="@color/surface_border"
-            app:strokeWidth="1dp" />
+            android:clickable="true"
+            android:contentDescription="Segment 4 of 8"
+            android:focusable="true" />
+
+        <View
+            android:id="@+id/segFuelBar5"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginHorizontal="3dp"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="Segment 5 of 8"
+            android:focusable="true" />
+
+        <View
+            android:id="@+id/segFuelBar6"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginHorizontal="3dp"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="Segment 6 of 8"
+            android:focusable="true" />
+
+        <View
+            android:id="@+id/segFuelBar7"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginHorizontal="3dp"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="Segment 7 of 8"
+            android:focusable="true" />
+
+        <View
+            android:id="@+id/segFuelBar8"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:contentDescription="Segment 8 of 8 (Full)"
+            android:focusable="true" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvRecalibrateBarReadout"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="0/8 bars • ~0.0L"
+        android:textColor="@color/text_secondary"
+        android:textSize="11sp"
+        android:textStyle="bold" />
 
     <LinearLayout
         android:layout_width="match_parent"
