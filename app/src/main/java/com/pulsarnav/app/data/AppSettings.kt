@@ -31,6 +31,9 @@ class AppSettings(context: Context) {
         const val KEY_TELEMETRY_SYNC = "feature_telemetry_sync"
         const val KEY_TWO_WHEELER_MODE = "feature_two_wheeler_mode"
         const val KEY_AUTO_CONNECT = "feature_auto_connect"
+        const val KEY_AUTO_UPDATE_CHECK_ENABLED = "auto_update_check_enabled"
+        const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        const val KEY_UPDATE_SNOOZE_UNTIL_MS = "update_snooze_until_ms"
 
         const val KEY_HOME_ADDRESS = "quicknav_home_address"
         const val KEY_WORK_ADDRESS = "quicknav_work_address"
@@ -151,7 +154,9 @@ class AppSettings(context: Context) {
             value: Any,
             fileExists: (String) -> Boolean
         ): RestoreAction {
-            if (key == KEY_LAST_ACTIVE_TAB || key == KEY_ACTIVE_TAB_KEY) {
+            if (key == KEY_LAST_ACTIVE_TAB || key == KEY_ACTIVE_TAB_KEY ||
+                key == KEY_TWO_WHEELER_MODE || key == KEY_AUTO_PARK || key == KEY_RIDE_TRACKING
+            ) {
                 return RestoreAction.Skip
             }
             fun asInt(def: Int = 0): Int = when (value) {
@@ -184,7 +189,8 @@ class AppSettings(context: Context) {
                 KEY_NAV_V2_UNITS -> RestoreAction.PutInt(asInt().coerceIn(0, 1))
                 KEY_NAV_V2_AVOID_BITMASK -> RestoreAction.PutInt(asInt() and 0x0F)
                 KEY_TFT_MAP_ZOOM -> RestoreAction.PutInt(asInt().coerceIn(12, 18))
-                KEY_LAST_SYNC_MS -> RestoreAction.PutLong(asLong())
+                KEY_LAST_SYNC_MS, KEY_LAST_UPDATE_CHECK_MS, KEY_UPDATE_SNOOZE_UNTIL_MS ->
+                    RestoreAction.PutLong(asLong())
                 KEY_DOC_RC_PATH, KEY_DOC_INSURANCE_PATH, KEY_DOC_PUC_PATH -> {
                     val path = value.toString()
                     if (path.isNotBlank() && fileExists(path)) RestoreAction.PutString(path) else RestoreAction.Remove
@@ -194,7 +200,8 @@ class AppSettings(context: Context) {
                 KEY_FUEL_SORT_ORDER, KEY_CLUSTER_CONSOLE_TYPE ->
                     RestoreAction.PutString(value.toString())
                 KEY_AUTO_PARK, KEY_RIDE_TRACKING, KEY_MEDIA_CONTROL, KEY_WHATSAPP_ALERTS,
-                KEY_MAINTENANCE_ALERTS, KEY_TELEMETRY_SYNC, KEY_TWO_WHEELER_MODE, KEY_AUTO_CONNECT,
+                KEY_MAINTENANCE_ALERTS, KEY_TELEMETRY_SYNC, KEY_AUTO_CONNECT,
+                KEY_AUTO_UPDATE_CHECK_ENABLED,
                 KEY_DARK_MODE, KEY_IS_SETUP_COMPLETED, KEY_SKIP_CLUSTER_NAV_WHEN_HEADUNIT,
                 KEY_SMS_REJECT_ENABLED, KEY_TFT_MAP_HEADING_UP,
                 KEY_TFT_CAST_AUTO_OPEN_MAPS, KEY_TFT_CAST_FORCE_LANDSCAPE,
@@ -301,15 +308,15 @@ class AppSettings(context: Context) {
     }
 
     var isAutoParkEnabled: Boolean
-        get() = getSafeBoolean(KEY_AUTO_PARK, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_AUTO_PARK, value).apply()
+        get() = false
+        set(_) {
+            prefs.edit().putBoolean(KEY_AUTO_PARK, false).apply()
         }
 
     var isRideTrackingEnabled: Boolean
-        get() = getSafeBoolean(KEY_RIDE_TRACKING, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_RIDE_TRACKING, value).apply()
+        get() = false
+        set(_) {
+            prefs.edit().putBoolean(KEY_RIDE_TRACKING, false).apply()
         }
 
     var isMediaControlEnabled: Boolean
@@ -337,15 +344,33 @@ class AppSettings(context: Context) {
         }
 
     var isTwoWheelerMode: Boolean
-        get() = getSafeBoolean(KEY_TWO_WHEELER_MODE, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_TWO_WHEELER_MODE, value).apply()
+        get() = true
+        set(_) {
+            prefs.edit().putBoolean(KEY_TWO_WHEELER_MODE, true).apply()
         }
 
     var isAutoConnectEnabled: Boolean
         get() = getSafeBoolean(KEY_AUTO_CONNECT, true)
         set(value) {
             prefs.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
+        }
+
+    var isAutoUpdateCheckEnabled: Boolean
+        get() = getSafeBoolean(KEY_AUTO_UPDATE_CHECK_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_UPDATE_CHECK_ENABLED, value).apply()
+        }
+
+    var lastUpdateCheckMs: Long
+        get() = getSafeLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, value).apply()
+        }
+
+    var updateSnoozeUntilMs: Long
+        get() = getSafeLong(KEY_UPDATE_SNOOZE_UNTIL_MS, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_UPDATE_SNOOZE_UNTIL_MS, value).apply()
         }
 
     var homeAddress: String

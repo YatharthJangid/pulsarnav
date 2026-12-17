@@ -233,11 +233,9 @@ class BajajBleManager private constructor(private val context: Context) {
 
     private val pendingAclDisconnectRunnable = Runnable {
         if (!isLinkReady && _connectionState.value !is BleConnectionState.Connected && _connectionState.value !is BleConnectionState.Connecting) {
-            Log.i(TAG, "ACL disconnect grace period elapsed without reconnect — saving parking spot and closing trip")
+            Log.i(TAG, "ACL disconnect grace period elapsed without reconnect — closing session")
             if (hasStartedRideSession) {
                 endRideSessionIfActive()
-            } else {
-                com.pulsarnav.app.location.ParkingManager.getInstance(context).onBikeDisconnected()
             }
         }
     }
@@ -866,11 +864,6 @@ class BajajBleManager private constructor(private val context: Context) {
         } catch (_: Exception) {}
         if (!hasStartedRideSession) return
         hasStartedRideSession = false
-        val trip = com.pulsarnav.app.tracking.RideTracker.getInstance(context).onBikeDisconnected()
-        if (trip != null && trip.distanceKm > 0.0) {
-            com.pulsarnav.app.maintenance.MaintenanceManager.getInstance(context).addDistance(trip.distanceKm)
-        }
-        com.pulsarnav.app.location.ParkingManager.getInstance(context).onBikeDisconnected()
     }
 
     fun onSystemAclConnected() = runOnBle {
@@ -1440,7 +1433,6 @@ class BajajBleManager private constructor(private val context: Context) {
         _connectionState.value = BleConnectionState.Connected(connectedDeviceName, address)
         if (!hasStartedRideSession) {
             hasStartedRideSession = true
-            com.pulsarnav.app.tracking.RideTracker.getInstance(context).onBikeConnected()
         }
         Log.i(TAG, "Pulsar Cluster Link READY ($reason)")
         DebugLogRepository.bleEvent(

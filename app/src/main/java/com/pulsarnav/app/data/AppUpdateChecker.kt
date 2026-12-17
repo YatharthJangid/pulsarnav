@@ -38,6 +38,19 @@ object AppUpdateChecker {
         "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     const val LATEST_RELEASE_PAGE_URL =
         "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest"
+    const val DAILY_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+
+    fun shouldRunDailyAutoCheck(
+        autoEnabled: Boolean,
+        lastCheckMs: Long,
+        snoozeUntilMs: Long,
+        nowMs: Long
+    ): Boolean {
+        if (!autoEnabled) return false
+        if (nowMs < snoozeUntilMs) return false
+        if (lastCheckMs > 0L && (nowMs - lastCheckMs) < DAILY_CHECK_INTERVAL_MS) return false
+        return true
+    }
 
     fun parseVersionParts(rawVersion: String): List<Int> {
         val cleaned = rawVersion.trim()

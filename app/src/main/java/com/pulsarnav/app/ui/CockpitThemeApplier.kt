@@ -180,6 +180,7 @@ object CockpitThemeApplier {
             account.cardAccFeaturesHeader,
             account.cardAccLabsHeader,
             account.cardAccAboutHeader,
+            account.cardAppUpdates,
             account.cardOwnership,
             account.cardDataVault,
             account.cardNavPreference,
@@ -470,9 +471,7 @@ object CockpitThemeApplier {
         val thumbTintList = ColorStateList(switchStates, intArrayOf(theme.onPrimaryColor, theme.textTertiaryColor))
         listOf(
             account.switchAutoConnect,
-            account.switchTwoWheeler,
-            account.switchAutoPark,
-            account.switchRideTracking,
+            account.switchAutoUpdateCheck,
             account.switchMediaControl,
             account.switchWhatsAppAlerts,
             account.switchTelemetry,

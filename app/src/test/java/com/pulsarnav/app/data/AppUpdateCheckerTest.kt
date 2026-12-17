@@ -56,4 +56,16 @@ class AppUpdateCheckerTest {
             parsedWithoutApk?.htmlUrl
         )
     }
+
+    @Test
+    fun shouldRunDailyAutoCheck_respectsEnabledSnoozeAnd24HourInterval() {
+        val dayMs = AppUpdateChecker.DAILY_CHECK_INTERVAL_MS
+        val now = 10_000_000_000L
+
+        assertFalse(AppUpdateChecker.shouldRunDailyAutoCheck(false, 0L, 0L, now))
+        assertFalse(AppUpdateChecker.shouldRunDailyAutoCheck(true, 0L, now + 60_000L, now))
+        assertFalse(AppUpdateChecker.shouldRunDailyAutoCheck(true, now - (dayMs - 1000L), 0L, now))
+        assertTrue(AppUpdateChecker.shouldRunDailyAutoCheck(true, 0L, 0L, now))
+        assertTrue(AppUpdateChecker.shouldRunDailyAutoCheck(true, now - dayMs, now - 1L, now))
+    }
 }

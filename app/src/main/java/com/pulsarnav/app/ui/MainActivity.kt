@@ -572,6 +572,7 @@ class MainActivity : AppCompatActivity() {
         if (bleManager.connectionState.value is BleConnectionState.Disconnected) {
             checkAndStartScan(silent = true)
         }
+        maybeRunDailyForegroundUpdateCheck()
     }
 
     override fun onDestroy() {
@@ -586,6 +587,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (isFinishing && !isChangingConfigurations) {
             DataVaultManager.getInstance(this).clearExportCache()
+            cancelUpdateNotification()
         }
         super.onDestroy()
     }
@@ -2487,36 +2489,6 @@ class MainActivity : AppCompatActivity() {
             binding.tabAccount.switchAutoConnect.toggle()
         }
 
-        // Two-Wheeler Mode Switch
-        binding.tabAccount.switchTwoWheeler.isChecked = appSettings.isTwoWheelerMode
-        binding.tabAccount.switchTwoWheeler.setOnCheckedChangeListener { _, isChecked ->
-            appSettings.isTwoWheelerMode = isChecked
-        }
-        binding.tabAccount.rowTwoWheeler.setOnClickListener {
-            provideHapticFeedback()
-            binding.tabAccount.switchTwoWheeler.toggle()
-        }
-
-        // Auto Park Switch
-        binding.tabAccount.switchAutoPark.isChecked = appSettings.isAutoParkEnabled
-        binding.tabAccount.switchAutoPark.setOnCheckedChangeListener { _, isChecked ->
-            appSettings.isAutoParkEnabled = isChecked
-        }
-        binding.tabAccount.rowAutoPark.setOnClickListener {
-            provideHapticFeedback()
-            binding.tabAccount.switchAutoPark.toggle()
-        }
-
-        // Ride Tracking Switch
-        binding.tabAccount.switchRideTracking.isChecked = appSettings.isRideTrackingEnabled
-        binding.tabAccount.switchRideTracking.setOnCheckedChangeListener { _, isChecked ->
-            appSettings.isRideTrackingEnabled = isChecked
-        }
-        binding.tabAccount.rowRideTracking.setOnClickListener {
-            provideHapticFeedback()
-            binding.tabAccount.switchRideTracking.toggle()
-        }
-
         // Media Control Switch
         binding.tabAccount.switchMediaControl.isChecked = appSettings.isMediaControlEnabled
         binding.tabAccount.switchMediaControl.setOnCheckedChangeListener { _, isChecked ->
@@ -3294,9 +3266,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshAllUiAfterVaultImport() {
         binding.tabAccount.switchAutoConnect.isChecked = appSettings.isAutoConnectEnabled
-        binding.tabAccount.switchTwoWheeler.isChecked = appSettings.isTwoWheelerMode
-        binding.tabAccount.switchAutoPark.isChecked = appSettings.isAutoParkEnabled
-        binding.tabAccount.switchRideTracking.isChecked = appSettings.isRideTrackingEnabled
+        binding.tabAccount.switchAutoUpdateCheck.isChecked = appSettings.isAutoUpdateCheckEnabled
         binding.tabAccount.switchMediaControl.isChecked = appSettings.isMediaControlEnabled
         binding.tabAccount.switchWhatsAppAlerts.isChecked = appSettings.isWhatsAppAlertsEnabled
         binding.tabAccount.switchTelemetry.isChecked = appSettings.isTelemetrySyncEnabled
@@ -3338,20 +3308,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var hasCheckedUpdateThisSession = false
+
     private fun setupAppUpdateChecker() {
         val btnCheck = binding.tabAccount.btnCheckUpdates
         val tvStatus = binding.tabAccount.tvUpdateStatus
+        val switchAuto = binding.tabAccount.switchAutoUpdateCheck
         var pendingDownloadUrl: String? = null
+
+        binding.tabAccount.tvUpdateVersionBadge.text = "v${com.pulsarnav.app.BuildConfig.VERSION_NAME}"
+        switchAuto.isChecked = appSettings.isAutoUpdateCheckEnabled
+        switchAuto.setOnCheckedChangeListener { _, isChecked ->
+            appSettings.isAutoUpdateCheckEnabled = isChecked
+            if (isChecked) {
+                appSettings.updateSnoozeUntilMs = 0L
+            }
+        }
+        binding.tabAccount.rowAutoUpdateCheck.setOnClickListener {
+            provideHapticFeedback()
+            switchAuto.toggle()
+        }
 
         btnCheck.setOnClickListener {
             provideHapticFeedback()
             val readyUrl = pendingDownloadUrl
             if (readyUrl != null) {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(readyUrl)))
-                } catch (e: Exception) {
-                    showFeedback("Unable to open browser: ${e.message}", isAlert = true)
-                }
+                openDownloadUrlInBrowser(readyUrl)
                 return@setOnClickListener
             }
 
@@ -3366,13 +3348,16 @@ class MainActivity : AppCompatActivity() {
                 btnCheck.isEnabled = true
                 when (result) {
                     is UpdateCheckResult.UpdateAvailable -> {
+                        appSettings.lastUpdateCheckMs = System.currentTimeMillis()
                         pendingDownloadUrl = result.downloadUrl
                         btnCheck.text = "Download v${result.latestVersion}"
                         CockpitThemeApplier.stylePrimaryFilledButton(btnCheck, currentTheme)
                         tvStatus.text = "Update available: v${result.latestVersion} (installed v${result.currentVersion}). Tap to download."
                         tvStatus.setTextColor(currentTheme.accentColor)
+                        showInAppUpdatePopup(result)
                     }
                     is UpdateCheckResult.UpToDate -> {
+                        appSettings.lastUpdateCheckMs = System.currentTimeMillis()
                         btnCheck.text = "Check for Updates"
                         CockpitThemeApplier.styleSubtleOutlinedButton(btnCheck, currentTheme)
                         tvStatus.text = "Up to date (v${result.latestVersion})."
@@ -3387,6 +3372,111 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun maybeRunDailyForegroundUpdateCheck() {
+        if (hasCheckedUpdateThisSession) return
+        val now = System.currentTimeMillis()
+        if (!AppUpdateChecker.shouldRunDailyAutoCheck(
+                autoEnabled = appSettings.isAutoUpdateCheckEnabled,
+                lastCheckMs = appSettings.lastUpdateCheckMs,
+                snoozeUntilMs = appSettings.updateSnoozeUntilMs,
+                nowMs = now
+            )
+        ) {
+            return
+        }
+        hasCheckedUpdateThisSession = true
+        appSettings.lastUpdateCheckMs = now
+
+        lifecycleScope.launch {
+            val result = AppUpdateChecker.checkLatestRelease(com.pulsarnav.app.BuildConfig.VERSION_NAME)
+            if (result is UpdateCheckResult.UpdateAvailable && !isFinishing && !isDestroyed) {
+                binding.tabAccount.tvUpdateStatus.visibility = View.VISIBLE
+                binding.tabAccount.tvUpdateStatus.text =
+                    "Update available: v${result.latestVersion} (installed v${result.currentVersion}). Tap to download."
+                binding.tabAccount.tvUpdateStatus.setTextColor(currentTheme.accentColor)
+                binding.tabAccount.btnCheckUpdates.text = "Download v${result.latestVersion}"
+                CockpitThemeApplier.stylePrimaryFilledButton(binding.tabAccount.btnCheckUpdates, currentTheme)
+                showUpdateNotificationWhileRunning(result)
+                showInAppUpdatePopup(result)
+            }
+        }
+    }
+
+    private fun showInAppUpdatePopup(result: UpdateCheckResult.UpdateAvailable) {
+        if (isFinishing || isDestroyed) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Update Available (v${result.latestVersion})")
+            .setMessage(
+                "A newer PulsarNav release is available (installed v${result.currentVersion}).\n\n" +
+                    "Download the latest APK now or mute this reminder."
+            )
+            .setPositiveButton("Update") { _, _ ->
+                cancelUpdateNotification()
+                openDownloadUrlInBrowser(result.downloadUrl)
+            }
+            .setNeutralButton("Silent 1 Day") { _, _ ->
+                appSettings.updateSnoozeUntilMs =
+                    System.currentTimeMillis() + AppUpdateChecker.DAILY_CHECK_INTERVAL_MS
+                cancelUpdateNotification()
+                showFeedback("Update reminder snoozed for 24 hours")
+            }
+            .setNegativeButton("Silent Forever") { _, _ ->
+                appSettings.isAutoUpdateCheckEnabled = false
+                binding.tabAccount.switchAutoUpdateCheck.isChecked = false
+                cancelUpdateNotification()
+                showFeedback("Auto-update check disabled")
+            }
+            .show()
+    }
+
+    private fun openDownloadUrlInBrowser(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            showFeedback("Unable to open browser: ${e.message}", isAlert = true)
+        }
+    }
+
+    private fun showUpdateNotificationWhileRunning(result: UpdateCheckResult.UpdateAvailable) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+        val channelId = "pulsarnav_updates"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = android.app.NotificationChannel(
+                channelId,
+                "App Updates",
+                android.app.NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "In-session update alerts while PulsarNav is open"
+            }
+            nm.createNotificationChannel(channel)
+        }
+        val downloadIntent = Intent(Intent.ACTION_VIEW, Uri.parse(result.downloadUrl))
+        val pendingIntent = android.app.PendingIntent.getActivity(
+            this,
+            4101,
+            downloadIntent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = androidx.core.app.NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("PulsarNav v${result.latestVersion} available")
+            .setContentText("Tap to download the latest APK")
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        nm.notify(4101, notification)
+    }
+
+    private fun cancelUpdateNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+        nm.cancel(4101)
     }
 
     private fun launchNavigationTo(destination: String) {
