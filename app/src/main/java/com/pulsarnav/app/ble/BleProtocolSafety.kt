@@ -58,8 +58,10 @@ object BleProtocolSafety {
      * In modern Bajaj lineups, nearly all Pulsar models now have BOTH monochrome LCD and color TFT variants.
      * Therefore:
      * 1. User override in AppSettings takes top priority (Auto, Force TFT, Force LCD).
-     * 2. Hardware characteristics discovered in GATT (0610 Media, 0510 Playlist, 0910/0b10 Phonebook)
-     *    provide the 100% indisputable ground truth: only TFT hardware exposes them!
+     * 2. TFT-only hardware characteristics discovered in GATT (0510 Playlist, 0910/0b10 Phonebook)
+     *    identify TFT hardware. 0610 Media Info alone does NOT: LCD clusters such as the
+     *    Dominar 400 2027 (Brazil) expose 0610 while capping ATT MTU at 65, so gating them as TFT
+     *    (MTU >= 92 + bonding) causes an endless connect/disconnect loop.
      * 3. Explicit names with "tft" or "lcd" provide secondary hints.
      * 4. Otherwise, the model is classified as AUTO_PROBE (where the dual handshake tests OLD first
      *    and auto-escalates to NEW upon TFT characteristics or auth errors).
@@ -67,7 +69,8 @@ object BleProtocolSafety {
     fun classifyCluster(
         deviceName: String?,
         selectedModelId: String?,
-        hasMediaInfoCharacteristic: Boolean,
+        // Kept for call-site stability; 0610 alone is not a TFT marker (see classifyCluster KDoc).
+        @Suppress("UNUSED_PARAMETER") hasMediaInfoCharacteristic: Boolean,
         hasPlaylistCharacteristic: Boolean = false,
         hasFavRecentCharacteristic: Boolean = false,
         userOverride: String = "auto"
@@ -75,8 +78,9 @@ object BleProtocolSafety {
         if (userOverride == "tft") return ClusterCategory.TFT_COLOR
         if (userOverride == "lcd") return ClusterCategory.LCD_MONOCHROME
 
-        // Hardware truth: only TFT clusters have 0610 (Media), 0510 (Playlist), or 0910/0b10 (Phonebook)
-        if (hasMediaInfoCharacteristic || hasPlaylistCharacteristic || hasFavRecentCharacteristic) {
+        // Hardware truth: only TFT clusters have 0510 (Playlist) or 0910/0b10 (Phonebook).
+        // 0610 (Media) is also present on some LCD clusters, so it is not a TFT marker by itself.
+        if (hasPlaylistCharacteristic || hasFavRecentCharacteristic) {
             return ClusterCategory.TFT_COLOR
         }
 
@@ -95,19 +99,21 @@ object BleProtocolSafety {
 
     /**
      * Identifies Bajaj TFT clusters (e.g. Pulsar NS400Z / NS200 TFT / N250 TFT).
-     * Hardware presence of 0610/0510/0910/0b10 characteristics identifies TFT hardware directly via GATT.
+     * Hardware presence of 0510/0910/0b10 characteristics identifies TFT hardware directly via GATT
+     * (0610 alone does not; see [classifyCluster]).
      */
     fun isTftCluster(
         deviceName: String?,
         selectedModelId: String?,
-        hasMediaInfoCharacteristic: Boolean,
+        // Kept for call-site stability; 0610 alone is not a TFT marker (see classifyCluster KDoc).
+        @Suppress("UNUSED_PARAMETER") hasMediaInfoCharacteristic: Boolean,
         hasPlaylistCharacteristic: Boolean = false,
         hasFavRecentCharacteristic: Boolean = false,
         userOverride: String = "auto"
     ): Boolean {
         if (userOverride == "tft") return true
         if (userOverride == "lcd") return false
-        if (hasMediaInfoCharacteristic || hasPlaylistCharacteristic || hasFavRecentCharacteristic) return true
+        if (hasPlaylistCharacteristic || hasFavRecentCharacteristic) return true
         val normalized = normalizeBleName(deviceName).lowercase()
         if (normalized.contains("tft") || normalized.contains("ns400") || normalized.contains("1854")) return true
         if (selectedModelId == "ns400z") return true
