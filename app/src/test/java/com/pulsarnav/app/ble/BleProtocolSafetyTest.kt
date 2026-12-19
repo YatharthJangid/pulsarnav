@@ -8,12 +8,21 @@ import org.junit.Test
 class BleProtocolSafetyTest {
 
     @Test
-    fun isTftCluster_detectsByMediaCharacteristicEvenWithUnknownName() {
+    fun isTftCluster_detectsByTftOnlyCharacteristicsEvenWithUnknownName() {
         assertTrue(
             BleProtocolSafety.isTftCluster(
                 deviceName = "UNKNOWN_BIKE",
                 selectedModelId = "ns200",
-                hasMediaInfoCharacteristic = true
+                hasMediaInfoCharacteristic = true,
+                hasPlaylistCharacteristic = true
+            )
+        )
+        assertTrue(
+            BleProtocolSafety.isTftCluster(
+                deviceName = "UNKNOWN_BIKE",
+                selectedModelId = "ns200",
+                hasMediaInfoCharacteristic = true,
+                hasFavRecentCharacteristic = true
             )
         )
         assertTrue(
@@ -59,10 +68,14 @@ class BleProtocolSafetyTest {
             BleProtocolSafety.ClusterCategory.TFT_COLOR,
             BleProtocolSafety.classifyCluster("Pulsar NS200", "ns200", false, userOverride = "tft")
         )
-        // Hardware truth: media characteristic present
+        // Hardware truth: TFT-only playlist / phonebook characteristics present
         assertEquals(
             BleProtocolSafety.ClusterCategory.TFT_COLOR,
-            BleProtocolSafety.classifyCluster("Pulsar NS200", "ns200", true)
+            BleProtocolSafety.classifyCluster("Pulsar NS200", "ns200", true, hasPlaylistCharacteristic = true)
+        )
+        assertEquals(
+            BleProtocolSafety.ClusterCategory.TFT_COLOR,
+            BleProtocolSafety.classifyCluster("Pulsar NS200", "ns200", true, hasFavRecentCharacteristic = true)
         )
         // NS400Z model profile
         assertEquals(
@@ -78,6 +91,20 @@ class BleProtocolSafetyTest {
         assertEquals(
             BleProtocolSafety.ClusterCategory.LCD_MONOCHROME,
             BleProtocolSafety.classifyCluster("Pulsar N250 LCD", "n250", false)
+        )
+    }
+
+    @Test
+    fun mediaInfoCharacteristicAlone_doesNotImplyTft_dominar400Brazil2027() {
+        // Real GATT profile of a Dominar 400 2027 (Brazil) LCD cluster, advertising "DOMINAR0000":
+        // exposes 0110/0210/0310/0410/0610 + 0a10 but NOT 0510/0910/0b10, and caps ATT MTU at 65.
+        // Treating it as TFT gated the link on MTU >= 92 and looped connect/disconnect forever.
+        assertEquals(
+            BleProtocolSafety.ClusterCategory.AUTO_PROBE,
+            BleProtocolSafety.classifyCluster("DOMINAR0000", "dominar400", hasMediaInfoCharacteristic = true)
+        )
+        assertFalse(
+            BleProtocolSafety.isTftCluster("DOMINAR0000", "dominar400", hasMediaInfoCharacteristic = true)
         )
     }
 
