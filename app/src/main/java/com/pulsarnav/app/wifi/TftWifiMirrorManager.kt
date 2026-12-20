@@ -1369,7 +1369,28 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
+    private fun resolveDebugMockClusterWifi(): Pair<Network, String>? {
+        if (!com.pulsarnav.app.BuildConfig.DEBUG) return null
+        val debugHost = appSettings.tftDebugHostOverride.trim()
+        if (debugHost.isEmpty()) return null
+        val allNets = try {
+            connectivityManager.allNetworks
+        } catch (_: Exception) {
+            emptyArray()
+        }
+        val activeWifi = connectivityManager.activeNetwork?.takeIf { net ->
+            connectivityManager.getNetworkCapabilities(net)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        } ?: allNets.firstOrNull { net ->
+            connectivityManager.getNetworkCapabilities(net)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        } ?: return null
+        return activeWifi to debugHost
+    }
+
+    @Suppress("DEPRECATION")
     private fun findAlreadyConnectedClusterWifi(): Pair<Network, String>? {
+        resolveDebugMockClusterWifi()?.let { return it }
         val allNets = try {
             connectivityManager.allNetworks
         } catch (_: Exception) {

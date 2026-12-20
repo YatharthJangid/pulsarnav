@@ -84,6 +84,7 @@ class AppSettings(context: Context) {
         const val KEY_TFT_WIFI_SSID = "tft_wifi_ssid"
         const val KEY_TFT_WIFI_VIN = "tft_wifi_vin"
         const val KEY_TFT_WIFI_PASSPHRASE = "tft_wifi_passphrase"
+        const val KEY_TFT_DEBUG_HOST = "tft_debug_host_ip"
         const val KEY_TFT_MIRROR_MODE = "tft_mirror_mode"
         const val KEY_TFT_CAST_LAYOUT = "tft_cast_layout"
         const val KEY_TFT_CAST_AUTO_OPEN_MAPS = "tft_cast_auto_open_maps"
@@ -661,6 +662,18 @@ class AppSettings(context: Context) {
         get() = prefs.getString(KEY_TFT_WIFI_PASSPHRASE, "") ?: ""
         set(value) {
             prefs.edit().putString(KEY_TFT_WIFI_PASSPHRASE, value).apply()
+        }
+
+    var tftDebugHostOverride: String
+        get() = if (com.pulsarnav.app.BuildConfig.DEBUG) {
+            getSafeString(KEY_TFT_DEBUG_HOST, "").trim()
+        } else {
+            ""
+        }
+        set(value) {
+            if (com.pulsarnav.app.BuildConfig.DEBUG) {
+                prefs.edit().putString(KEY_TFT_DEBUG_HOST, value.trim()).apply()
+            }
         }
 
     var tftMirrorMode: String

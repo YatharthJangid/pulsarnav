@@ -435,6 +435,25 @@ class NavigationHubController(
         }
         container.addView(cbForceLandscape)
 
+        val etDebugHost: EditText? = if (com.pulsarnav.app.BuildConfig.DEBUG) {
+            val tvDebugHostHeader = TextView(activity).apply {
+                text = "Debug Mock Cluster IP (Home Wi-Fi Test • Debug Only):"
+                textSize = 12f
+                setPadding(0, dp(12), 0, dp(2))
+                setTextColor(theme.accentColor)
+            }
+            container.addView(tvDebugHostHeader)
+            createThemedEditText(
+                "Mock host IP (e.g. 192.168.1.42, blank = bike)",
+                appSettings.tftDebugHostOverride,
+                android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            ).also {
+                container.addView(it)
+            }
+        } else {
+            null
+        }
+
         val scrollWrapper = ScrollView(activity).apply { addView(container) }
 
         MaterialAlertDialogBuilder(activity)
@@ -444,6 +463,9 @@ class NavigationHubController(
                 appSettings.tftWifiSsid = etSsid.text.toString().trim()
                 appSettings.tftWifiVin = etVin.text.toString().trim()
                 appSettings.tftWifiPassphrase = etPass.text.toString().trim()
+                if (com.pulsarnav.app.BuildConfig.DEBUG) {
+                    appSettings.tftDebugHostOverride = etDebugHost?.text?.toString()?.trim().orEmpty()
+                }
                 appSettings.clusterConsoleType = when {
                     rbConsoleTft.isChecked -> AppSettings.CLUSTER_CONSOLE_TFT
                     rbConsoleLcd.isChecked -> AppSettings.CLUSTER_CONSOLE_LCD
@@ -487,6 +509,9 @@ class NavigationHubController(
                 appSettings.tftWifiSsid = ""
                 appSettings.tftWifiVin = ""
                 appSettings.tftWifiPassphrase = ""
+                if (com.pulsarnav.app.BuildConfig.DEBUG) {
+                    appSettings.tftDebugHostOverride = ""
+                }
                 onFeedback("TFT Wi-Fi credentials cleared", false)
             }
             .setNegativeButton("Cancel", null)
