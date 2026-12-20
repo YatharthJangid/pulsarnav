@@ -157,61 +157,84 @@ class TftCustomVideoProducer(
     }
 
     private fun runDecodeSupervisor() {
-        while (running) {
-            if (reloadRequested) {
-                // Consume wake-up interrupt triggered by updateConfig() when switching video URIs.
-                Thread.interrupted()
-                reloadRequested = false
-            } else if (Thread.currentThread().isInterrupted) {
-                break
-            }
-            val config = currentConfig ?: break
-            val uriStr = config.mediaUri?.trim().orEmpty()
+        try {
+            while (running) {
+                if (reloadRequested) {
+                    // Consume wake-up interrupt triggered by updateConfig() when switching video URIs.
+                    Thread.interrupted()
+                    reloadRequested = false
+                } else if (Thread.currentThread().isInterrupted) {
+                    break
+                }
+                val config = currentConfig ?: break
+                val uriStr = config.mediaUri?.trim().orEmpty()
 
-            if (uriStr.isEmpty()) {
-                runPlaceholderKeepalive(
-                    config = config,
-                    title = "NO VIDEO",
-                    subtitle = "Pick MP4/MKV in Config",
-                    message = "No video selected. Tap Config -> Pick Photo / Video."
-                )
-                continue
-            }
+                if (uriStr.isEmpty()) {
+                    runPlaceholderKeepalive(
+                        config = config,
+                        title = "NO VIDEO",
+                        subtitle = "Pick MP4/MKV in Config",
+                        message = "No video selected. Tap Config -> Pick Photo / Video."
+                    )
+                    continue
+                }
 
-            val uri = try {
-                Uri.parse(uriStr)
-            } catch (_: Exception) {
-                null
-            }
-            if (uri == null) {
-                runPlaceholderKeepalive(
-                    config = config,
-                    title = "MEDIA UNAVAILABLE",
-                    subtitle = "Re-pick MP4/MKV in Config",
-                    message = "Invalid video URI. Please re-pick the file."
-                )
-                continue
-            }
+                val uri = try {
+                    Uri.parse(uriStr)
+                } catch (_: Exception) {
+                    null
+                }
+                if (uri == null) {
+                    runPlaceholderKeepalive(
+                        config = config,
+                        title = "MEDIA UNAVAILABLE",
+                        subtitle = "Re-pick MP4/MKV in Config",
+                        message = "Invalid video URI. Please re-pick the file."
+                    )
+                    continue
+                }
 
-            val outcome = decodeAndStreamLoop(uri)
-            if (!running || reloadRequested) {
-                continue
+                val outcome = try {
+                    decodeAndStreamLoop(uri)
+                } catch (t: Throwable) {
+                    val detail = "${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+                    Log.e(TAG, "Unexpected video decoder failure: $detail", t)
+                    com.pulsarnav.app.debug.DebugLogRepository.error("TFT_VIDEO", "Video decoder error: $detail")
+                    DecodeOutcome.Unsupported("Video decode error ($detail).")
+                }
+                if (!running || reloadRequested) {
+                    continue
+                }
+                when (outcome) {
+                    is DecodeOutcome.Unreadable -> runPlaceholderKeepalive(
+                        config = currentConfig ?: config,
+                        title = "MEDIA UNAVAILABLE",
+                        subtitle = "Re-pick MP4/MKV in Config",
+                        message = outcome.reason
+                    )
+                    is DecodeOutcome.Unsupported -> runPlaceholderKeepalive(
+                        config = currentConfig ?: config,
+                        title = "VIDEO UNSUPPORTED",
+                        subtitle = "Try H.264/HEVC/VP9 MP4",
+                        message = outcome.reason
+                    )
+                    DecodeOutcome.Stopped -> break
+                }
             }
-            when (outcome) {
-                is DecodeOutcome.Unreadable -> runPlaceholderKeepalive(
-                    config = currentConfig ?: config,
-                    title = "MEDIA UNAVAILABLE",
-                    subtitle = "Re-pick MP4/MKV in Config",
-                    message = outcome.reason
-                )
-                is DecodeOutcome.Unsupported -> runPlaceholderKeepalive(
-                    config = currentConfig ?: config,
-                    title = "VIDEO UNSUPPORTED",
-                    subtitle = "Try H.264/HEVC/VP9 MP4",
-                    message = outcome.reason
-                )
-                DecodeOutcome.Stopped -> break
-            }
+        } catch (t: Throwable) {
+            val detail = "${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+            Log.e(TAG, "Fatal guard caught on TftCustomVideoThread: $detail", t)
+            com.pulsarnav.app.debug.DebugLogRepository.error("TFT_VIDEO", "Video thread fatal guard: $detail")
+            try {
+                currentConfig?.let {
+                    runPlaceholderKeepalive(
+                        config = it,
+                        title = "VIDEO UNSUPPORTED",
+                        subtitle = "Try H.264/HEVC/VP9 MP4",
+                        message = "Video playback stopped ($detail)."
+                    )
+                }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -258,22 +281,16 @@ class TftCustomVideoProducer(
             }
 
             val format = selectedFormat
-            extractor.selectTrack(videoTrackIndex)
-            val rotationDegrees = resolveVideoRotation(uri, format)
-            format.setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-            )
-
-            val decoder = try {
-                val created = MediaCodec.createDecoderByType(selectedMime)
-                created.configure(format, null, null, 0)
-                created.start()
-                created
+            try {
+                extractor.selectTrack(videoTrackIndex)
             } catch (e: Exception) {
-                Log.w(TAG, "Unsupported video codec ($selectedMime): ${e.message}")
-                return DecodeOutcome.Unsupported("Codec not supported by device decoder ($selectedMime).")
+                Log.w(TAG, "Failed selecting video track $videoTrackIndex: ${e.message}")
+                return DecodeOutcome.Unsupported("Could not select video track in this file.")
             }
+            val rotationDegrees = resolveVideoRotation(uri, format)
+
+            val decoder = configureVideoDecoder(selectedMime, format)
+                ?: return DecodeOutcome.Unsupported("Codec not supported by device decoder ($selectedMime).")
             codec = decoder
 
             Log.i(TAG, "Decoding video track $videoTrackIndex ($selectedMime, rot=$rotationDegrees°)")
@@ -298,26 +315,55 @@ class TftCustomVideoProducer(
                 if (!inputEos) {
                     val inputIndex = try {
                         decoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-                    } catch (_: IllegalStateException) {
+                    } catch (e: Exception) {
+                        Log.w(TAG, "dequeueInputBuffer failed: ${e.message}")
                         return DecodeOutcome.Unsupported("Decoder failed while reading video stream.")
                     }
                     if (inputIndex >= 0) {
-                        val inputBuffer = decoder.getInputBuffer(inputIndex)
+                        val inputBuffer = try {
+                            decoder.getInputBuffer(inputIndex)
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (inputBuffer != null) {
-                            val sampleSize = extractor.readSampleData(inputBuffer, 0)
+                            inputBuffer.clear()
+                            val sampleSize = try {
+                                extractor.readSampleData(inputBuffer, 0)
+                            } catch (iae: IllegalArgumentException) {
+                                // Oversized keyframe exceeds codec input buffer capacity on high-bitrate clips.
+                                Log.w(TAG, "Video sample exceeds codec input buffer: ${iae.message}")
+                                return DecodeOutcome.Unsupported("Video bitrate/resolution exceeds device decoder buffer.")
+                            } catch (e: Exception) {
+                                Log.w(TAG, "readSampleData failed: ${e.message}")
+                                return DecodeOutcome.Unsupported("Failed reading video sample data.")
+                            }
                             if (sampleSize < 0) {
-                                decoder.queueInputBuffer(
-                                    inputIndex,
-                                    0,
-                                    0,
-                                    0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                )
+                                try {
+                                    decoder.queueInputBuffer(
+                                        inputIndex,
+                                        0,
+                                        0,
+                                        0L,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    )
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "queueInputBuffer EOS failed: ${e.message}")
+                                    return DecodeOutcome.Unsupported("Decoder rejected end-of-stream marker.")
+                                }
                                 inputEos = true
                             } else {
-                                val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
-                                decoder.queueInputBuffer(inputIndex, 0, sampleSize, ptsUs, 0)
-                                extractor.advance()
+                                val ptsUs = try {
+                                    extractor.sampleTime.coerceAtLeast(0L)
+                                } catch (_: Exception) {
+                                    0L
+                                }
+                                try {
+                                    decoder.queueInputBuffer(inputIndex, 0, sampleSize, ptsUs, 0)
+                                    extractor.advance()
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "queueInputBuffer/advance failed: ${e.message}")
+                                    return DecodeOutcome.Unsupported("Decoder rejected video frame data.")
+                                }
                             }
                         }
                     }
@@ -326,7 +372,8 @@ class TftCustomVideoProducer(
                 if (!outputEos) {
                     val outputIndex = try {
                         decoder.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
-                    } catch (_: IllegalStateException) {
+                    } catch (e: Exception) {
+                        Log.w(TAG, "dequeueOutputBuffer failed: ${e.message}")
                         return DecodeOutcome.Unsupported("Decoder failed while decoding video frame.")
                     }
                     when {
@@ -367,7 +414,12 @@ class TftCustomVideoProducer(
                                         val img = image
                                         val activeCfg = currentConfig
                                         if (img != null && activeCfg != null) {
-                                            val encoded = sampleAndEncodeFrame(img, rotationDegrees, activeCfg, currentQuality)
+                                            val encoded = try {
+                                                sampleAndEncodeFrame(img, rotationDegrees, activeCfg, currentQuality)
+                                            } catch (t: Throwable) {
+                                                Log.w(TAG, "Skipped bad video frame: ${t.javaClass.simpleName}: ${t.message}")
+                                                null
+                                            }
                                             if (encoded != null) {
                                                 lastEncoded = encoded
                                                 lastEncodedFrameMs = nowMs
@@ -394,7 +446,9 @@ class TftCustomVideoProducer(
                             }
                         }
                         outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            Log.d(TAG, "Video output format changed: ${decoder.outputFormat}")
+                            try {
+                                Log.d(TAG, "Video output format changed: ${decoder.outputFormat}")
+                            } catch (_: Exception) {}
                         }
                         else -> Unit
                     }
@@ -434,6 +488,51 @@ class TftCustomVideoProducer(
             try {
                 extractor.release()
             } catch (_: Exception) {}
+        }
+    }
+
+    private fun configureVideoDecoder(mime: String, format: MediaFormat): MediaCodec? {
+        // Attempt 1: request flexible YUV420 explicitly.
+        var attempt1: MediaCodec? = null
+        val firstTry = try {
+            format.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+            )
+            val created = MediaCodec.createDecoderByType(mime)
+            attempt1 = created
+            created.configure(format, null, null, 0)
+            created.start()
+            created
+        } catch (e: Exception) {
+            try { attempt1?.release() } catch (_: Exception) {}
+            Log.w(TAG, "Decoder configure with COLOR_FormatYUV420Flexible failed ($mime): ${e.message}; retrying default format")
+            null
+        }
+        if (firstTry != null) return firstTry
+
+        // Attempt 2: let Pixel/Exynos/QCOM decoder choose its native YUV layout without KEY_COLOR_FORMAT override.
+        var fallback: MediaCodec? = null
+        return try {
+            val cleanFormat = MediaFormat.createVideoFormat(
+                mime,
+                if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else TftWifiProtocol.TFT_WIDTH,
+                if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else TftWifiProtocol.TFT_HEIGHT
+            )
+            for (csdKey in listOf("csd-0", "csd-1", "csd-2")) {
+                if (format.containsKey(csdKey)) {
+                    format.getByteBuffer(csdKey)?.let { buf -> cleanFormat.setByteBuffer(csdKey, buf) }
+                }
+            }
+            val created = MediaCodec.createDecoderByType(mime)
+            fallback = created
+            created.configure(cleanFormat, null, null, 0)
+            created.start()
+            created
+        } catch (e: Exception) {
+            try { fallback?.release() } catch (_: Exception) {}
+            Log.w(TAG, "Fallback decoder configure failed ($mime): ${e.message}")
+            null
         }
     }
 
@@ -487,6 +586,7 @@ class TftCustomVideoProducer(
         return synchronized(bitmapLock) {
             if (!running) return@synchronized null
             val dstBmp = ensureTargetBitmap()
+            if (dstBmp.isRecycled || !dstBmp.isMutable) return@synchronized null
             val pixels = ensurePixelBuffer()
             TftYuvViewportSampler.sampleIntoPixels(
                 planes = framePlanes,

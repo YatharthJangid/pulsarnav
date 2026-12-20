@@ -115,9 +115,11 @@ class TftCustomMediaController(
 
             handler.post {
                 if (!running) return@post
-                loadComposeAndCache(config)
-                emitCachedFrame()
-                handler.postDelayed(keepaliveRunnable, STATIC_KEEPALIVE_INTERVAL_MS)
+                runSafely(config) {
+                    loadComposeAndCache(config)
+                    emitCachedFrame()
+                    handler.postDelayed(keepaliveRunnable, STATIC_KEEPALIVE_INTERVAL_MS)
+                }
             }
             Log.i(TAG, "Started custom media producer (preset=${config.viewportPreset}, scale=${config.scaleMode})")
         }
@@ -135,8 +137,10 @@ class TftCustomMediaController(
         }
         handler?.post {
             if (!running) return@post
-            loadComposeAndCache(config)
-            emitCachedFrame()
+            runSafely(config) {
+                loadComposeAndCache(config)
+                emitCachedFrame()
+            }
         }
     }
 
@@ -148,10 +152,31 @@ class TftCustomMediaController(
         }
         handler?.post {
             if (!running) return@post
-            if (cachedEncoded == null) {
-                currentConfig?.let { loadComposeAndCache(it) }
+            val cfg = currentConfig
+            runSafely(cfg) {
+                if (cachedEncoded == null && cfg != null) {
+                    loadComposeAndCache(cfg)
+                }
+                emitCachedFrame()
             }
-            emitCachedFrame()
+        }
+    }
+
+    private inline fun runSafely(config: TftMediaViewportConfig?, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            val detail = "${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+            Log.e(TAG, "Custom image worker caught fatal error: $detail", t)
+            try {
+                config?.let {
+                    encodePlaceholderSafely(it.viewportPreset, "MEDIA UNAVAILABLE", "Re-pick JPG/PNG in Config")
+                    emitCachedFrame()
+                }
+            } catch (_: Throwable) {}
+            try {
+                errorCallback?.invoke("Photo decode error ($detail)")
+            } catch (_: Throwable) {}
         }
     }
 
@@ -239,12 +264,24 @@ class TftCustomMediaController(
         } catch (se: SecurityException) {
             Log.w(TAG, "Persisted URI read permission revoked for $uri: ${se.message}")
             null
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed decoding custom media $uri: ${e.message}", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed decoding custom media $uri: ${t.message}", t)
             null
         }
 
-        if (srcBitmap == null) {
+        val safeSrcBitmap = if (srcBitmap != null && srcBitmap.config == Bitmap.Config.HARDWARE) {
+            val copied = try {
+                srcBitmap.copy(Bitmap.Config.ARGB_8888, false)
+            } catch (_: Throwable) {
+                null
+            }
+            if (!srcBitmap.isRecycled) srcBitmap.recycle()
+            copied
+        } else {
+            srcBitmap
+        }
+
+        if (safeSrcBitmap == null) {
             val msg = "Wallpaper unavailable or permission expired. Please re-pick JPG/PNG."
             encodePlaceholderSafely(config.viewportPreset, "MEDIA UNAVAILABLE", "Re-pick JPG/PNG in Config")
             errorCallback?.invoke(msg)
@@ -258,7 +295,7 @@ class TftCustomMediaController(
                 val dstBmp = ensureTargetBitmap()
                 val dstCanvas = targetCanvas ?: Canvas(dstBmp).also { targetCanvas = it }
                 TftMediaFrameComposer.compositeIntoTarget(
-                    srcBitmap = srcBitmap,
+                    srcBitmap = safeSrcBitmap,
                     dstCanvas = dstCanvas,
                     preset = config.viewportPreset,
                     scaleMode = config.scaleMode,
@@ -273,8 +310,8 @@ class TftCustomMediaController(
                 )
             }
         } finally {
-            if (!srcBitmap.isRecycled) {
-                srcBitmap.recycle()
+            if (!safeSrcBitmap.isRecycled) {
+                safeSrcBitmap.recycle()
             }
         }
 

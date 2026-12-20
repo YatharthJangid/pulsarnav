@@ -324,17 +324,26 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
             activeCustomMediaType = cfg.mediaType
         }
         val shouldPause = isActiveSession.get() && !clusterStreamingEnabled.get()
-        producer.start(
-            config = cfg,
-            onEncodedFrame = { jpeg, quality, bytes ->
-                onDisplayFrameEncoded(jpeg, quality, bytes)
-            },
-            onError = { message ->
-                Log.w(TAG, "Custom media producer notice: $message")
-                _mirrorState.value = _mirrorState.value.copy(errorMessage = message)
-            }
-        )
-        producer.setStreamingPaused(shouldPause)
+        try {
+            producer.start(
+                config = cfg,
+                onEncodedFrame = { jpeg, quality, bytes ->
+                    onDisplayFrameEncoded(jpeg, quality, bytes)
+                },
+                onError = { message ->
+                    Log.w(TAG, "Custom media producer notice: $message")
+                    com.pulsarnav.app.debug.DebugLogRepository.error("CUSTOM_MEDIA", message)
+                    _mirrorState.value = _mirrorState.value.copy(errorMessage = message)
+                }
+            )
+            producer.setStreamingPaused(shouldPause)
+        } catch (t: Throwable) {
+            val detail = "${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+            Log.e(TAG, "Failed starting custom media pipeline: $detail", t)
+            com.pulsarnav.app.debug.DebugLogRepository.error("CUSTOM_MEDIA", "Pipeline start failed: $detail")
+            _mirrorState.value = _mirrorState.value.copy(errorMessage = "Custom Media failed: $detail")
+            stopCustomMediaProducer()
+        }
     }
 
     fun startPreferredHeadlessMirroring() {
@@ -347,8 +356,13 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
             (isActiveSession.get() || isLocalPreviewActive.get())
         ) {
             _mirrorState.value = _mirrorState.value.copy(errorMessage = null)
-            val currentProducer = activeCustomMediaProducer
-            if (currentProducer == null || activeCustomMediaType != cfg.mediaType) {
+            val currentProducer: TftFrameProducer?
+            val currentType: String?
+            synchronized(customMediaLock) {
+                currentProducer = activeCustomMediaProducer
+                currentType = activeCustomMediaType
+            }
+            if (currentProducer == null || currentType != cfg.mediaType) {
                 // Swap image <-> video producer cleanly without tearing down SoftAP Wi-Fi or TCP 5558.
                 startCustomMediaPipeline()
             } else {

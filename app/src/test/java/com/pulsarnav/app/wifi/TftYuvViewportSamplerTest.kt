@@ -139,6 +139,81 @@ class TftYuvViewportSamplerTest {
     }
 
     @Test
+    fun `sampleIntoPixels handles empty buffers safely without throwing`() {
+        val empty = ByteBuffer.allocate(0)
+        val planes = YuvFramePlanes(
+            y = YuvPlaneData(empty, rowStride = 8, pixelStride = 1),
+            u = YuvPlaneData(empty, rowStride = 4, pixelStride = 1),
+            v = YuvPlaneData(empty, rowStride = 4, pixelStride = 1),
+            width = 8,
+            height = 4,
+            cropRect = IntRect(0, 0, 8, 4)
+        )
+        val out = IntArray(16 * 8) { 0xFF123456.toInt() }
+        TftYuvViewportSampler.sampleIntoPixels(
+            planes = planes,
+            rotationDegrees = 0,
+            viewport = IntRect(0, 0, 8, 4),
+            scaleMode = TftMediaScaleMode.CENTER_CROP,
+            outPixels = out,
+            canvasW = 16,
+            canvasH = 8
+        )
+        assertEquals(TftYuvViewportSampler.BLACK_ARGB, out[0])
+        assertEquals(TftYuvViewportSampler.BLACK_ARGB, out[out.lastIndex])
+
+        // Also guard buffers where position == limit (remaining == 0).
+        val exhausted = ByteBuffer.allocate(4).apply { position(4) }
+        val planesExhausted = planes.copy(
+            y = YuvPlaneData(exhausted, rowStride = 4, pixelStride = 1)
+        )
+        TftYuvViewportSampler.sampleIntoPixels(
+            planes = planesExhausted,
+            rotationDegrees = 0,
+            viewport = IntRect(0, 0, 8, 4),
+            scaleMode = TftMediaScaleMode.CENTER_CROP,
+            outPixels = out,
+            canvasW = 16,
+            canvasH = 8
+        )
+        assertEquals(TftYuvViewportSampler.BLACK_ARGB, out[0])
+    }
+
+    @Test
+    fun `sampleIntoPixels respects non-zero ByteBuffer position offset`() {
+        // Put 3 garbage bytes before the real plane data; set position=3 without calling slice().
+        val yArr = byteArrayOf(0, 0, 0, 81.toByte(), 81.toByte(), 81.toByte(), 81.toByte())
+        val uArr = byteArrayOf(0, 0, 90.toByte())
+        val vArr = byteArrayOf(0, 0, 0, 0, 240.toByte())
+
+        val yBuf = ByteBuffer.wrap(yArr).apply { position(3) }
+        val uBuf = ByteBuffer.wrap(uArr).apply { position(2) }
+        val vBuf = ByteBuffer.wrap(vArr).apply { position(4) }
+
+        val planes = YuvFramePlanes(
+            y = YuvPlaneData(yBuf, rowStride = 2, pixelStride = 1),
+            u = YuvPlaneData(uBuf, rowStride = 1, pixelStride = 1),
+            v = YuvPlaneData(vBuf, rowStride = 1, pixelStride = 1),
+            width = 2,
+            height = 2,
+            cropRect = IntRect(0, 0, 2, 2)
+        )
+        val out = IntArray(4 * 4)
+        TftYuvViewportSampler.sampleIntoPixels(
+            planes = planes,
+            rotationDegrees = 0,
+            viewport = IntRect(0, 0, 2, 2),
+            scaleMode = TftMediaScaleMode.CENTER_CROP,
+            outPixels = out,
+            canvasW = 4,
+            canvasH = 4
+        )
+        // Expected BT.601 red (Y=81, U=90, V=240), not garbage 0s before position().
+        assertRgbNear(255, 0, 0, out[0])
+        assertEquals(TftYuvViewportSampler.BLACK_ARGB, out[3])
+    }
+
+    @Test
     fun `detectMediaType handles standard MIMEs and octet-stream extension fallbacks`() {
         assertEquals(
             TftMediaViewportConfig.MEDIA_TYPE_VIDEO,

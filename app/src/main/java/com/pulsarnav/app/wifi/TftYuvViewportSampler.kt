@@ -123,6 +123,10 @@ object TftYuvViewportSampler {
     ): TftCropPlacement {
         Arrays.fill(outPixels, BLACK_ARGB)
 
+        if (planes.width <= 0 || planes.height <= 0 || outPixels.isEmpty()) {
+            return TftCropPlacement(IntRect(0, 0, 1, 1), viewport)
+        }
+
         val safeCrop = sanitizeCropRect(planes.cropRect, planes.width, planes.height)
         val rot = normalizeRotationDegrees(rotationDegrees)
         val dispSize = displayDimensions(safeCrop.width, safeCrop.height, rot)
@@ -133,8 +137,18 @@ object TftYuvViewportSampler {
             scaleMode = scaleMode
         )
 
-        val src = placement.srcRect
+        val yBuf = planes.y.buffer
+        val uBuf = planes.u.buffer
+        val vBuf = planes.v.buffer
+        if (yBuf.limit() <= 0 || yBuf.remaining() <= 0 ||
+            uBuf.limit() <= 0 || uBuf.remaining() <= 0 ||
+            vBuf.limit() <= 0 || vBuf.remaining() <= 0
+        ) {
+            return placement
+        }
+
         val dst = placement.dstRect
+        val src = placement.srcRect
         val dstLeft = dst.left.coerceIn(0, canvasW - 1)
         val dstTop = dst.top.coerceIn(0, canvasH - 1)
         val dstRight = dst.right.coerceIn(dstLeft + 1, canvasW)
@@ -146,37 +160,42 @@ object TftYuvViewportSampler {
         val srcLeft = src.left
         val srcTop = src.top
 
-        val yBuf = planes.y.buffer
-        val uBuf = planes.u.buffer
-        val vBuf = planes.v.buffer
-        val yRowStride = planes.y.rowStride
-        val yPixStride = planes.y.pixelStride
-        val uRowStride = planes.u.rowStride
-        val uPixStride = planes.u.pixelStride
-        val vRowStride = planes.v.rowStride
-        val vPixStride = planes.v.pixelStride
-        val yMaxIdx = (yBuf.limit() - 1).coerceAtLeast(0)
-        val uMaxIdx = (uBuf.limit() - 1).coerceAtLeast(0)
-        val vMaxIdx = (vBuf.limit() - 1).coerceAtLeast(0)
+        val yRowStride = planes.y.rowStride.coerceAtLeast(1)
+        val yPixStride = planes.y.pixelStride.coerceAtLeast(1)
+        val uRowStride = planes.u.rowStride.coerceAtLeast(1)
+        val uPixStride = planes.u.pixelStride.coerceAtLeast(1)
+        val vRowStride = planes.v.rowStride.coerceAtLeast(1)
+        val vPixStride = planes.v.pixelStride.coerceAtLeast(1)
+        // Respect non-zero ByteBuffer.position() without per-frame slice() allocations.
+        val yBasePos = yBuf.position()
+        val uBasePos = uBuf.position()
+        val vBasePos = vBuf.position()
+        val yMaxIdx = (yBuf.limit() - 1).coerceAtLeast(yBasePos)
+        val uMaxIdx = (uBuf.limit() - 1).coerceAtLeast(uBasePos)
+        val vMaxIdx = (vBuf.limit() - 1).coerceAtLeast(vBasePos)
+        val outMaxIdx = outPixels.size
 
         for (y in dstTop until dstBottom) {
             val dispY = srcTop + (((y - dstTop).toLong() * srcH) / dstH).toInt()
             val rowOffset = y * canvasW
+            if (rowOffset >= outMaxIdx) break
             for (x in dstLeft until dstRight) {
+                val outIdx = rowOffset + x
+                if (outIdx >= outMaxIdx) break
                 val dispX = srcLeft + (((x - dstLeft).toLong() * srcW) / dstW).toInt()
                 val (rawX, rawY) = mapDisplayToRawPixel(dispX, dispY, safeCrop, rot)
 
-                val yIdx = (rawY * yRowStride + rawX * yPixStride).coerceIn(0, yMaxIdx)
+                val yIdx = (yBasePos + rawY * yRowStride + rawX * yPixStride).coerceIn(yBasePos, yMaxIdx)
                 val uvX = rawX shr 1
                 val uvY = rawY shr 1
-                val uIdx = (uvY * uRowStride + uvX * uPixStride).coerceIn(0, uMaxIdx)
-                val vIdx = (uvY * vRowStride + uvX * vPixStride).coerceIn(0, vMaxIdx)
+                val uIdx = (uBasePos + uvY * uRowStride + uvX * uPixStride).coerceIn(uBasePos, uMaxIdx)
+                val vIdx = (vBasePos + uvY * vRowStride + uvX * vPixStride).coerceIn(vBasePos, vMaxIdx)
 
                 val yVal = yBuf.get(yIdx).toInt() and 0xFF
                 val uVal = uBuf.get(uIdx).toInt() and 0xFF
                 val vVal = vBuf.get(vIdx).toInt() and 0xFF
 
-                outPixels[rowOffset + x] = yuvToArgb(yVal, uVal, vVal)
+                outPixels[outIdx] = yuvToArgb(yVal, uVal, vVal)
             }
         }
         return placement

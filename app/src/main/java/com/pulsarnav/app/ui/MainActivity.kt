@@ -326,7 +326,44 @@ class MainActivity : AppCompatActivity() {
     private var pendingSeekThemeRunnable: Runnable? = null
     private val mainUiHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    companion object {
+        private val debugCrashHandlerInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        private const val DEBUG_CRASH_PREFS = "pulsarnav_debug_crash"
+        private const val KEY_DEBUG_CRASH_SUMMARY = "last_crash_summary"
+        private const val KEY_DEBUG_CRASH_STACK = "last_crash_stack"
+    }
+
+    private fun installDebugCrashBreadcrumb() {
+        if (!com.pulsarnav.app.BuildConfig.DEBUG) return
+        val prefs = applicationContext.getSharedPreferences(DEBUG_CRASH_PREFS, Context.MODE_PRIVATE)
+        val prevSummary = prefs.getString(KEY_DEBUG_CRASH_SUMMARY, null)
+        val prevStack = prefs.getString(KEY_DEBUG_CRASH_STACK, "").orEmpty()
+        if (!prevSummary.isNullOrBlank()) {
+            DebugLogRepository.error("CRASH_PREV", prevSummary, prevStack)
+            prefs.edit().remove(KEY_DEBUG_CRASH_SUMMARY).remove(KEY_DEBUG_CRASH_STACK).apply()
+        }
+        if (debugCrashHandlerInstalled.compareAndSet(false, true)) {
+            val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val topFrames = throwable.stackTrace
+                        .take(8)
+                        .joinToString("\n") { "  at $it" }
+                    val summary = "${throwable.javaClass.simpleName}: ${throwable.message ?: ""} [thread=${thread.name}]"
+                    prefs.edit()
+                        .putString(KEY_DEBUG_CRASH_SUMMARY, summary)
+                        .putString(KEY_DEBUG_CRASH_STACK, topFrames)
+                        .commit()
+                } catch (_: Throwable) {
+                    // Never mask the original crash inside the breadcrumb handler.
+                }
+                previousHandler?.uncaughtException(thread, throwable)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        installDebugCrashBreadcrumb()
         appSettings = AppSettings.getInstance(this)
         androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
             if (appSettings.isDarkMode) androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
