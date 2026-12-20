@@ -5,7 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -178,13 +181,37 @@ object TftMediaFrameComposer {
         }
     }
 
+    private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v")
+
+    /**
+     * Determines whether a picked document represents a video or static image using its
+     * resolved MIME type first, falling back to the display name extension (e.g. `.mkv`
+     * reported as `application/octet-stream` by some OEM file managers).
+     */
+    fun detectMediaType(mimeType: String?, displayName: String?): String {
+        val cleanMime = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
+        if (cleanMime.startsWith("video/")) return TftMediaViewportConfig.MEDIA_TYPE_VIDEO
+        if (cleanMime.startsWith("image/")) return TftMediaViewportConfig.MEDIA_TYPE_IMAGE
+        val ext = displayName
+            ?.substringBefore('?')
+            ?.substringAfterLast('/', missingDelimiterValue = displayName)
+            ?.substringAfterLast('.', missingDelimiterValue = "")
+            ?.trim()
+            ?.lowercase(Locale.US)
+            .orEmpty()
+        return if (ext in VIDEO_EXTENSIONS) {
+            TftMediaViewportConfig.MEDIA_TYPE_VIDEO
+        } else {
+            TftMediaViewportConfig.MEDIA_TYPE_IMAGE
+        }
+    }
+
     /**
      * Paints the entire target canvas solid `#000000` (so occluded shroud areas compress cheaply
      * beneath the 30,000-byte UDP JPEG ceiling) and blits [srcBitmap] with bilinear filtering.
      */
     fun compositeIntoTarget(
         srcBitmap: Bitmap,
-        dstBitmap: Bitmap,
         dstCanvas: Canvas,
         preset: TftMediaViewportPreset,
         scaleMode: TftMediaScaleMode,
@@ -209,6 +236,52 @@ object TftMediaFrameComposer {
     }
 
     /**
+     * Renders a dark status placeholder card strictly inside [preset]'s safe viewport
+     * with solid `#000000` shroud masking outside.
+     */
+    fun drawPlaceholderCard(
+        canvas: Canvas,
+        preset: TftMediaViewportPreset,
+        title: String,
+        subtitle: String
+    ) {
+        canvas.drawColor(Color.BLACK)
+        val vp = preset.rect
+        val cardRect = RectF(
+            vp.left.toFloat() + 6f,
+            vp.top.toFloat() + 6f,
+            vp.right.toFloat() - 6f,
+            vp.bottom.toFloat() - 6f
+        )
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(20, 22, 28)
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(64, 72, 88)
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(240, 244, 248)
+            textAlign = Paint.Align.CENTER
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(156, 166, 184)
+            textAlign = Paint.Align.CENTER
+            textSize = 14f
+        }
+        canvas.drawRoundRect(cardRect, 14f, 14f, bgPaint)
+        canvas.drawRoundRect(cardRect, 14f, 14f, strokePaint)
+        val cx = cardRect.centerX()
+        val cy = cardRect.centerY()
+        canvas.drawText(title, cx, cy - 6f, titlePaint)
+        canvas.drawText(subtitle, cx, cy + 20f, subPaint)
+    }
+
+    /**
      * Compresses [bitmap] into a standalone JPEG `ByteArray` strictly under
      * [TftWifiProtocol.UDP_MAX_JPEG_BYTES] (30,000 bytes), targeting [TftWifiProtocol.UDP_TARGET_JPEG_BYTES]
      * (22,000 bytes) for reliable Wi-Fi delivery.
@@ -216,13 +289,14 @@ object TftMediaFrameComposer {
     fun encodeAdaptiveJpeg(
         bitmap: Bitmap,
         initialQuality: Int = 78,
-        outputBuffer: ByteArrayOutputStream = ByteArrayOutputStream(32_768)
+        outputBuffer: ByteArrayOutputStream = ByteArrayOutputStream(32_768),
+        allowStepUp: Boolean = true
     ): TftEncodedJpeg? {
         var quality = initialQuality.coerceIn(TftWifiProtocol.UDP_MIN_JPEG_QUALITY, 95)
         var size = compressOnce(bitmap, quality, outputBuffer)
 
-        // If a static image has headroom below target, step up once for crisper detail.
-        if (size < TftWifiProtocol.UDP_TARGET_JPEG_BYTES - 5_000 && quality < 92) {
+        // For static images with headroom below target, step up once for crisper detail.
+        if (allowStepUp && size < TftWifiProtocol.UDP_TARGET_JPEG_BYTES - 5_000 && quality < 92) {
             val higherQ = (quality + 12).coerceAtMost(92)
             val prevBytes = outputBuffer.toByteArray()
             val prevQ = quality

@@ -217,7 +217,7 @@ class NavigationHubController(
             textSize = 12f
         }
         val rbCustomMedia = RadioButton(activity).apply {
-            text = "Custom Media (Wallpaper JPG/PNG • Lock-Proof)"
+            text = "Custom Media (Photo / Video • Lock-Proof)"
             setTextColor(theme.textSecondaryColor)
             textSize = 12f
         }
@@ -232,7 +232,7 @@ class NavigationHubController(
         container.addView(rgMirrorMode)
 
         val tvMediaHeader = TextView(activity).apply {
-            text = "Custom Wallpaper & Safe Viewport (NS400Z):"
+            text = "Custom Media & Safe Viewport (NS400Z):"
             textSize = 12f
             setPadding(0, dp(12), 0, dp(4))
             setTextColor(theme.textPrimaryColor)
@@ -247,7 +247,7 @@ class NavigationHubController(
         fun refreshMediaStatusText() {
             val savedUri = appSettings.customMediaUri
             tvMediaStatus.text = if (savedUri.isNullOrBlank()) {
-                "No wallpaper selected yet. Pick a JPG or PNG below."
+                "No media selected yet. Pick a photo (JPG/PNG) or video (MP4/MKV)."
             } else {
                 val parsed = Uri.parse(savedUri)
                 val readable = try {
@@ -255,11 +255,37 @@ class NavigationHubController(
                 } catch (_: Exception) {
                     false
                 }
-                if (readable) {
-                    val label = parsed.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Selected image" } ?: "Selected image"
-                    "Selected: $label"
+                val kind = if (appSettings.customMediaType == com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_VIDEO) {
+                    "Video"
                 } else {
-                    "Persisted wallpaper unreadable (re-pick JPG/PNG)."
+                    "Photo"
+                }
+                if (readable) {
+                    val queriedName = try {
+                        activity.contentResolver.query(
+                            parsed,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { c ->
+                            if (c.moveToFirst()) {
+                                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) c.getString(idx) else null
+                            } else {
+                                null
+                            }
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val label = (queriedName ?: parsed.lastPathSegment)
+                        ?.substringAfterLast('/')
+                        ?.ifBlank { "Selected $kind" }
+                        ?: "Selected $kind"
+                    "Selected $kind: $label"
+                } else {
+                    "Persisted $kind unreadable (re-pick JPG/PNG/MP4/MKV)."
                 }
             }
         }
@@ -267,7 +293,7 @@ class NavigationHubController(
         container.addView(tvMediaStatus)
 
         val btnPickMedia = MaterialButton(activity).apply {
-            text = "Pick Wallpaper (JPG / PNG)"
+            text = "Pick Photo / Video"
             textSize = 12f
             setTextColor(theme.textPrimaryColor)
             backgroundTintList = ColorStateList.valueOf(theme.subtleColor)

@@ -9,8 +9,6 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -39,6 +37,8 @@ interface TftFrameProducer {
     fun updateConfig(config: TftMediaViewportConfig)
 
     fun refreshNow()
+
+    fun setStreamingPaused(paused: Boolean) {}
 
     fun stop()
 }
@@ -78,6 +78,8 @@ class TftCustomMediaController(
 
     @Volatile
     private var cachedEncoded: TftEncodedJpeg? = null
+    @Volatile
+    private var streamingPaused = false
 
     private var targetBitmap: Bitmap? = null
     private var targetCanvas: Canvas? = null
@@ -196,9 +198,18 @@ class TftCustomMediaController(
     }
 
     private fun emitCachedFrame() {
+        if (streamingPaused) return
         val encoded = cachedEncoded ?: return
         val cb = frameCallback ?: return
         cb(encoded.bytes, encoded.quality, encoded.byteSize)
+    }
+
+    override fun setStreamingPaused(paused: Boolean) {
+        val wasPaused = streamingPaused
+        streamingPaused = paused
+        if (wasPaused && !paused) {
+            refreshNow()
+        }
     }
 
     private fun loadComposeAndCache(config: TftMediaViewportConfig) {
@@ -248,7 +259,6 @@ class TftCustomMediaController(
                 val dstCanvas = targetCanvas ?: Canvas(dstBmp).also { targetCanvas = it }
                 TftMediaFrameComposer.compositeIntoTarget(
                     srcBitmap = srcBitmap,
-                    dstBitmap = dstBmp,
                     dstCanvas = dstCanvas,
                     preset = config.viewportPreset,
                     scaleMode = config.scaleMode,
@@ -291,7 +301,7 @@ class TftCustomMediaController(
             if (!running) return@synchronized null
             val dstBmp = ensureTargetBitmap()
             val dstCanvas = targetCanvas ?: Canvas(dstBmp).also { targetCanvas = it }
-            drawPlaceholderCard(dstCanvas, preset, title, subtitle)
+            TftMediaFrameComposer.drawPlaceholderCard(dstCanvas, preset, title, subtitle)
             TftMediaFrameComposer.encodeAdaptiveJpeg(dstBmp, initialQuality = 75, outputBuffer = jpegBuffer)
         }
         if (running) {
@@ -405,47 +415,5 @@ class TftCustomMediaController(
             bitmap.recycle()
         }
         return rotated
-    }
-
-    private fun drawPlaceholderCard(
-        canvas: Canvas,
-        preset: TftMediaViewportPreset,
-        title: String,
-        subtitle: String
-    ) {
-        canvas.drawColor(Color.BLACK)
-        val vp = preset.rect
-        val cardRect = RectF(
-            vp.left.toFloat() + 6f,
-            vp.top.toFloat() + 6f,
-            vp.right.toFloat() - 6f,
-            vp.bottom.toFloat() - 6f
-        )
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(20, 22, 28)
-            style = Paint.Style.FILL
-        }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(64, 72, 88)
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-        }
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(240, 244, 248)
-            textAlign = Paint.Align.CENTER
-            textSize = 20f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(156, 166, 184)
-            textAlign = Paint.Align.CENTER
-            textSize = 14f
-        }
-        canvas.drawRoundRect(cardRect, 14f, 14f, bgPaint)
-        canvas.drawRoundRect(cardRect, 14f, 14f, strokePaint)
-        val cx = cardRect.centerX()
-        val cy = cardRect.centerY()
-        canvas.drawText(title, cx, cy - 6f, titlePaint)
-        canvas.drawText(subtitle, cx, cy + 20f, subPaint)
     }
 }

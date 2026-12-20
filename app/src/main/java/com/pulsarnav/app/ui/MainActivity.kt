@@ -161,12 +161,24 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             // Some OEM providers return temporary grants; continue for the active session.
         }
+        val mimeType = try {
+            contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        val displayName = resolveDocumentDisplayName(uri)
+        val detectedType = com.pulsarnav.app.wifi.TftMediaFrameComposer.detectMediaType(mimeType, displayName)
         appSettings.customMediaUri = uri.toString()
-        appSettings.customMediaType = com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_IMAGE
+        appSettings.customMediaType = detectedType
         TftWifiMirrorManager.getInstance(this).updateCustomMediaConfigIfActive()
         callback?.invoke()
         updateCustomMediaCockpitUi()
-        showFeedback("Wallpaper selected for TFT Custom Media")
+        val pickedLabel = if (detectedType == com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_VIDEO) {
+            "Video selected for TFT Custom Media"
+        } else {
+            "Photo selected for TFT Custom Media"
+        }
+        showFeedback(pickedLabel)
     }
 
     private val tftScreenCaptureLauncher = registerForActivityResult(
@@ -4219,7 +4231,7 @@ class MainActivity : AppCompatActivity() {
         }
         val mirrorModeLabel = when (appSettings.tftMirrorMode) {
             AppSettings.TFT_MODE_HUD -> "Cockpit HUD"
-            AppSettings.TFT_MODE_CUSTOM_MEDIA -> "Custom Media Wallpaper (Lock-Proof)"
+            AppSettings.TFT_MODE_CUSTOM_MEDIA -> "Custom Media (Photo / Video, Lock-Proof)"
             else -> "800×480 Live Map (Maps-Only, Lock-Proof)"
         }
         TftWifiMirrorManager.getInstance(this).stopLocalDebugPreview()
@@ -4227,13 +4239,43 @@ class MainActivity : AppCompatActivity() {
         showFeedback("Connecting to TFT Wi-Fi for $mirrorModeLabel...")
     }
 
+    private fun resolveDocumentDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        } ?: uri.lastPathSegment
+    }
+
     private fun launchCustomMediaPicker(onPicked: (() -> Unit)?) {
         pendingCustomMediaPickedCallback = onPicked
         try {
-            customMediaPicker.launch(arrayOf("image/jpeg", "image/png"))
+            customMediaPicker.launch(
+                arrayOf(
+                    "image/jpeg",
+                    "image/png",
+                    "video/mp4",
+                    "video/x-matroska",
+                    "video/webm",
+                    "video/*"
+                )
+            )
         } catch (e: Exception) {
             pendingCustomMediaPickedCallback = null
-            showFeedback("Unable to open image picker: ${e.message}", isAlert = true)
+            showFeedback("Unable to open media picker: ${e.message}", isAlert = true)
         }
     }
 
@@ -4244,9 +4286,14 @@ class MainActivity : AppCompatActivity() {
             (active && mirror.source == TftMirrorSource.CUSTOM_MEDIA)
         binding.tabCockpit.btnPickCustomMedia.visibility = if (isCustomMedia) View.VISIBLE else View.GONE
         binding.tabCockpit.btnPickCustomMedia.text = if (appSettings.customMediaUri.isNullOrBlank()) {
-            "Pick Wallpaper (JPG / PNG)"
+            "Pick Photo / Video"
         } else {
-            "Change Wallpaper (JPG / PNG)"
+            val typeTag = if (appSettings.customMediaType == com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_VIDEO) {
+                "Video"
+            } else {
+                "Photo"
+            }
+            "Change Photo / Video ($typeTag)"
         }
     }
 
@@ -4909,9 +4956,14 @@ class MainActivity : AppCompatActivity() {
                             AppSettings.TFT_MODE_HUD -> "Cockpit HUD (works screen-off)"
                             AppSettings.TFT_MODE_CUSTOM_MEDIA -> {
                                 if (appSettings.customMediaUri.isNullOrBlank()) {
-                                    "Custom Media (no wallpaper selected yet)"
+                                    "Custom Media (no photo or video selected)"
                                 } else {
-                                    "Custom Media Wallpaper (auto-cropped • works locked)"
+                                    val kind = if (appSettings.customMediaType == com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_VIDEO) {
+                                        "Video"
+                                    } else {
+                                        "Photo"
+                                    }
+                                    "Custom Media $kind (auto-cropped • works locked)"
                                 }
                             }
                             else -> "Live Maps 800×480 (Google Maps Sync • works locked)"
