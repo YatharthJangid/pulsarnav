@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Zero-bloat looping video producer (MP4 and best-effort MKV/WebM) implementing [TftFrameProducer]
  * using Android platform [MediaExtractor] + [MediaCodec] (`minSdk 26`, no external dependencies).
  *
- * Selects only the first `video/*` track (ignoring audio/subtitle tracks so MKV containers with
+ * Selects only the first video track (ignoring audio/subtitle tracks so MKV containers with
  * unsupported AC3/DTS/FLAC audio or ASS subtitles still decode when the video codec is supported).
  * Decodes directly to `COLOR_FormatYUV420Flexible` and samples only the visible safe-viewport
  * pixels via [TftYuvViewportSampler] with zero intermediate full-resolution Bitmap allocation.
