@@ -257,18 +257,19 @@ class TftCustomVideoProducer(
                 return DecodeOutcome.Unsupported("No supported video track found in this file.")
             }
 
+            val format = selectedFormat
             extractor.selectTrack(videoTrackIndex)
-            val rotationDegrees = resolveVideoRotation(uri, selectedFormat)
-            selectedFormat.setInteger(
+            val rotationDegrees = resolveVideoRotation(uri, format)
+            format.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
             )
 
             val decoder = try {
-                MediaCodec.createDecoderByType(selectedMime).also { dec ->
-                    dec.configure(selectedFormat, null, null, 0)
-                    dec.start()
-                }
+                val created = MediaCodec.createDecoderByType(selectedMime)
+                created.configure(format, null, null, 0)
+                created.start()
+                created
             } catch (e: Exception) {
                 Log.w(TAG, "Unsupported video codec ($selectedMime): ${e.message}")
                 return DecodeOutcome.Unsupported("Codec not supported by device decoder ($selectedMime).")
@@ -363,9 +364,10 @@ class TftCustomVideoProducer(
                                         } catch (_: Exception) {
                                             null
                                         }
+                                        val img = image
                                         val activeCfg = currentConfig
-                                        if (image != null && activeCfg != null) {
-                                            val encoded = sampleAndEncodeFrame(image, rotationDegrees, activeCfg, currentQuality)
+                                        if (img != null && activeCfg != null) {
+                                            val encoded = sampleAndEncodeFrame(img, rotationDegrees, activeCfg, currentQuality)
                                             if (encoded != null) {
                                                 lastEncoded = encoded
                                                 lastEncodedFrameMs = nowMs

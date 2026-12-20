@@ -194,7 +194,7 @@ object TftMediaFrameComposer {
         if (cleanMime.startsWith("image/")) return TftMediaViewportConfig.MEDIA_TYPE_IMAGE
         val ext = displayName
             ?.substringBefore('?')
-            ?.substringAfterLast('/', missingDelimiterValue = displayName)
+            ?.substringAfterLast('/')
             ?.substringAfterLast('.', missingDelimiterValue = "")
             ?.trim()
             ?.lowercase(Locale.US)
