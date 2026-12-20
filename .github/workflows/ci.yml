@@ -6,7 +6,7 @@ on:
       - master
   push:
     branches:
-      - master
+      - '**'
   workflow_dispatch:
     inputs:
       publish_build_scan:
@@ -48,5 +48,18 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Compile, Lint and Test
+      - name: Compile, Lint and Test (Release / PR)
+        if: github.event_name != 'push' || github.ref == 'refs/heads/master'
         run: ./gradlew assembleRelease testDebugUnitTest lintDebug --stacktrace
+
+      - name: Compile Debug APK, Lint and Test (Feature Branch)
+        if: github.event_name == 'push' && github.ref != 'refs/heads/master'
+        run: ./gradlew assembleDebug testDebugUnitTest lintDebug --stacktrace
+
+      - name: Upload Debug APK Artifact
+        if: github.event_name == 'push' && github.ref != 'refs/heads/master'
+        uses: actions/upload-artifact@v7
+        with:
+          name: PulsarNav-Debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

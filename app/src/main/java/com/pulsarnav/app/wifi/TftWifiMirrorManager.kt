@@ -67,7 +67,8 @@ enum class TftMirrorStatus {
 enum class TftMirrorSource {
     LIVE_MAP,
     COCKPIT_HUD,
-    LIVE_SCREEN_CAST
+    LIVE_SCREEN_CAST,
+    CUSTOM_MEDIA
 }
 
 data class TftMirrorState(
@@ -139,7 +140,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
     private val isActiveSession = AtomicBoolean(false)
     private val clusterStreamingEnabled = AtomicBoolean(false)
     private val tcpWriteLock = Any()
-    private val pendingJpegRef = AtomicReference<ByteArray?>(null)
+    private val pendingJpegRef = AtomicReference<PendingJpegFrame?>(null)
     private val udpWakeLock = Object()
 
     @Volatile
@@ -171,6 +172,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
     private var latestEncodedBytes = 0
 
     private val navV2Controller = TftNavV2Controller(context)
+    private val customMediaController: TftFrameProducer = TftCustomMediaController(context)
 
     private val displayController = TftCockpitDisplayController(
         context = context,
@@ -194,9 +196,14 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         if (!isTransitioningToHeadless.compareAndSet(false, true)) return
         try {
             Log.i(TAG, "Screen locked during LIVE_SCREEN_CAST -> transitioning to lock-proof headless mirror")
+            val modeLabel = when (appSettings.tftMirrorMode) {
+                AppSettings.TFT_MODE_HUD -> "Cockpit HUD"
+                AppSettings.TFT_MODE_CUSTOM_MEDIA -> "Custom Media"
+                else -> "Live Map"
+            }
             com.pulsarnav.app.debug.DebugLogRepository.wifi(
                 "TFT_CAST",
-                "Screen locked -> switching to lock-proof ${if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_LIVE_MAP) "Live Map" else "Cockpit HUD"}"
+                "Screen locked -> switching to lock-proof $modeLabel"
             )
             maybeApplyCastLandscapeRotation(false)
             startPreferredHeadlessMirroring()
@@ -259,13 +266,61 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         }
     }
 
-    fun startPreferredHeadlessMirroring() {
-        val preferred = if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_HUD) {
-            TftMirrorSource.COCKPIT_HUD
-        } else {
-            TftMirrorSource.LIVE_MAP
+    private fun resolvePreferredHeadlessSource(mode: String = appSettings.tftMirrorMode): TftMirrorSource {
+        return when (mode) {
+            AppSettings.TFT_MODE_HUD -> TftMirrorSource.COCKPIT_HUD
+            AppSettings.TFT_MODE_CUSTOM_MEDIA -> TftMirrorSource.CUSTOM_MEDIA
+            else -> TftMirrorSource.LIVE_MAP
         }
-        startInternal(preferred, null)
+    }
+
+    private fun buildCustomMediaConfig(): TftMediaViewportConfig {
+        return TftMediaViewportConfig(
+            viewportPreset = TftMediaViewportPreset.fromKey(appSettings.customMediaViewportPreset),
+            scaleMode = TftMediaScaleMode.fromKey(appSettings.customMediaScaleMode),
+            mediaUri = appSettings.customMediaUri,
+            mediaType = appSettings.customMediaType
+        )
+    }
+
+    private fun refreshActiveFrameProducer() {
+        when (activeSourceMode) {
+            TftMirrorSource.CUSTOM_MEDIA -> customMediaController.refreshNow()
+            TftMirrorSource.LIVE_SCREEN_CAST -> Unit
+            else -> displayController.refreshFrameNow()
+        }
+    }
+
+    private fun startCustomMediaPipeline() {
+        displayController.stop()
+        stopLiveMapIfUnused()
+        val cfg = buildCustomMediaConfig()
+        customMediaController.start(
+            config = cfg,
+            onEncodedFrame = { jpeg, quality, bytes ->
+                onDisplayFrameEncoded(jpeg, quality, bytes)
+            },
+            onError = { message ->
+                Log.w(TAG, "Custom media producer notice: $message")
+                _mirrorState.value = _mirrorState.value.copy(errorMessage = message)
+            }
+        )
+    }
+
+    fun startPreferredHeadlessMirroring() {
+        startInternal(resolvePreferredHeadlessSource(), null)
+    }
+
+    fun updateCustomMediaConfigIfActive() {
+        val cfg = buildCustomMediaConfig()
+        if (activeSourceMode == TftMirrorSource.CUSTOM_MEDIA &&
+            (isActiveSession.get() || isLocalPreviewActive.get())
+        ) {
+            _mirrorState.value = _mirrorState.value.copy(errorMessage = null)
+            customMediaController.updateConfig(cfg)
+        } else {
+            customMediaController.updateConfig(cfg)
+        }
     }
 
     fun triggerRecenter() {
@@ -275,20 +330,25 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
     fun switchHeadlessModeIfActive(mode: String) {
         appSettings.tftMirrorMode = mode
         if (!isActiveSession.get() && !isLocalPreviewActive.get()) return
-        val nextSource = if (mode == AppSettings.TFT_MODE_HUD) {
-            TftMirrorSource.COCKPIT_HUD
-        } else {
-            TftMirrorSource.LIVE_MAP
-        }
-        if (nextSource == TftMirrorSource.LIVE_MAP) {
-            mapEngine.startLocationTracking()
-        } else {
-            stopLiveMapIfUnused()
-        }
+        val nextSource = resolvePreferredHeadlessSource(mode)
         if (isActiveSession.get() && _mirrorState.value.source != TftMirrorSource.LIVE_SCREEN_CAST) {
             startInternal(nextSource, null)
         } else if (isLocalPreviewActive.get()) {
-            displayController.startHeadless(nextSource)
+            activeSourceMode = nextSource
+            _mirrorState.value = _mirrorState.value.copy(source = nextSource, errorMessage = null)
+            when (nextSource) {
+                TftMirrorSource.CUSTOM_MEDIA -> startCustomMediaPipeline()
+                TftMirrorSource.LIVE_MAP -> {
+                    customMediaController.stop()
+                    mapEngine.startLocationTracking()
+                    displayController.startHeadless(nextSource)
+                }
+                else -> {
+                    customMediaController.stop()
+                    stopLiveMapIfUnused()
+                    displayController.startHeadless(nextSource)
+                }
+            }
         }
     }
 
@@ -371,6 +431,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         isLocalPreviewActive.set(false)
         _isLocalPreviewActiveFlow.value = false
         maybeApplyCastLandscapeRotation(false)
+        customMediaController.stop()
         displayController.stop()
         stopLiveMapIfUnused()
         unregisterWifiCallback()
@@ -417,6 +478,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                 isLocalPreviewActive.set(false)
                 _isLocalPreviewActiveFlow.value = false
                 if (source == TftMirrorSource.LIVE_SCREEN_CAST && projection != null) {
+                    customMediaController.stop()
                     val castStarted = displayController.startLiveScreenCast(projection)
                     if (!castStarted) {
                         Log.w(TAG, "Live screen cast switch failed; keeping failure clean instead of stale projection")
@@ -429,21 +491,25 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                         )
                         return false
                     }
+                } else if (source == TftMirrorSource.CUSTOM_MEDIA) {
+                    maybeApplyCastLandscapeRotation(false)
+                    startCustomMediaPipeline()
+                } else {
+                    maybeApplyCastLandscapeRotation(false)
+                    customMediaController.stop()
+                    if (source == TftMirrorSource.LIVE_MAP) {
+                        mapEngine.startLocationTracking()
                     } else {
-                        maybeApplyCastLandscapeRotation(false)
-                        if (source == TftMirrorSource.LIVE_MAP) {
-                            mapEngine.startLocationTracking()
-                        } else {
-                            stopLiveMapIfUnused()
-                        }
-                        displayController.startHeadless(source)
+                        stopLiveMapIfUnused()
                     }
-                    _mirrorState.value = _mirrorState.value.copy(
-                        source = source,
-                        errorMessage = null
-                    )
-                    return true
+                    displayController.startHeadless(source)
                 }
+                _mirrorState.value = _mirrorState.value.copy(
+                    source = source,
+                    errorMessage = null
+                )
+                return true
+            }
 
             stopMirroringLocked()
             activeSsid = ssid
@@ -490,17 +556,26 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                 }
             }
 
-            val displayOk = if (source == TftMirrorSource.LIVE_SCREEN_CAST && projection != null) {
-                stopLiveMapIfUnused()
-                displayController.startLiveScreenCast(projection)
-            } else {
-                if (source == TftMirrorSource.LIVE_MAP) {
-                    mapEngine.startLocationTracking()
-                } else {
+            val displayOk = when {
+                source == TftMirrorSource.LIVE_SCREEN_CAST && projection != null -> {
+                    customMediaController.stop()
                     stopLiveMapIfUnused()
+                    displayController.startLiveScreenCast(projection)
                 }
-                displayController.startHeadless(source)
-                true
+                source == TftMirrorSource.CUSTOM_MEDIA -> {
+                    startCustomMediaPipeline()
+                    true
+                }
+                else -> {
+                    customMediaController.stop()
+                    if (source == TftMirrorSource.LIVE_MAP) {
+                        mapEngine.startLocationTracking()
+                    } else {
+                        stopLiveMapIfUnused()
+                    }
+                    displayController.startHeadless(source)
+                    true
+                }
             }
             if (!displayOk) {
                 stopMirroringLocked(preserveErrorState = true)
@@ -678,7 +753,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
 
                     Log.i(TAG, "Connected TCP control channel to $host:${TftWifiProtocol.TCP_PORT}")
                     clusterStreamingEnabled.set(true)
-                    displayController.refreshFrameNow()
+                    refreshActiveFrameProducer()
                     synchronized(udpWakeLock) {
                         udpWakeLock.notifyAll()
                     }
@@ -777,8 +852,8 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                     val reusablePacket = DatagramPacket(ByteArray(0), 0, targetAddr, TftWifiProtocol.UDP_PORT)
 
                     while (isActiveSession.get() && !Thread.currentThread().isInterrupted) {
-                        val jpeg = pendingJpegRef.getAndSet(null)
-                        if (jpeg == null || !clusterStreamingEnabled.get()) {
+                        val pendingFrame = pendingJpegRef.getAndSet(null)
+                        if (pendingFrame == null || !clusterStreamingEnabled.get()) {
                             synchronized(udpWakeLock) {
                                 if (pendingJpegRef.get() == null && isActiveSession.get()) {
                                     udpWakeLock.wait(200L)
@@ -787,7 +862,11 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                             continue
                         }
 
-                        val chunks = TftUdpFrameEncoder.encodeJpegFrameChunks(jpeg, cipher, latestEncodedBytes)
+                        val chunks = TftUdpFrameEncoder.encodeJpegFrameChunks(
+                            pendingFrame.data,
+                            cipher,
+                            pendingFrame.validLength
+                        )
                         if (chunks.isEmpty()) continue
 
                         for (i in chunks.indices) {
@@ -805,7 +884,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                             }
                         }
 
-                        recordSentFrameStats()
+                        recordSentFrameStats(pendingFrame.validLength)
                     }
                 } catch (_: InterruptedException) {
                     break
@@ -862,14 +941,15 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         }
 
         if (liveSession) {
-            pendingJpegRef.set(jpeg)
+            // Immutable snapshot eliminates buffer overwrite races with TftUdpSenderThread.
+            pendingJpegRef.set(PendingJpegFrame.copyFrom(jpeg, bytes))
             synchronized(udpWakeLock) {
                 udpWakeLock.notifyAll()
             }
         }
     }
 
-    private fun recordSentFrameStats() {
+    private fun recordSentFrameStats(sentBytes: Int = latestEncodedBytes) {
         val now = SystemClock.elapsedRealtime()
         fpsWindowFrames++
         val elapsed = now - fpsWindowStartMs
@@ -878,7 +958,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         if (elapsed >= 1000L || newTotal == 1L || current.status != TftMirrorStatus.STREAMING) {
             val fps = if (elapsed > 0L) (fpsWindowFrames * 1000f) / elapsed.toFloat() else 0f
             val q = latestEncodedQuality
-            val b = latestEncodedBytes
+            val b = sentBytes
             fpsWindowStartMs = now
             fpsWindowFrames = 0
             _mirrorState.value = current.copy(
@@ -932,14 +1012,14 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                     TftWifiProtocol.SCREEN_MODE_ROUTE_MAP
                 }
                 sendTcpFrame(TftTcpCodec.buildScreenInfoResponse(mode))
-                displayController.refreshFrameNow()
+                refreshActiveFrameProducer()
                 synchronized(udpWakeLock) {
                     udpWakeLock.notifyAll()
                 }
             }
             is ClusterTcpRequest.ScreenControl -> {
                 sendTcpFrame(TftTcpCodec.buildScreenControlResponse())
-                displayController.refreshFrameNow()
+                refreshActiveFrameProducer()
             }
             is ClusterTcpRequest.DateTimeRequest -> {
                 sendTcpFrame(TftTcpCodec.buildDateTimeResponse(Calendar.getInstance()))
@@ -958,7 +1038,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
                     status = if (req.active) TftMirrorStatus.STREAMING else TftMirrorStatus.TCP_CONNECTED_IDLE
                 )
                 if (req.active) {
-                    displayController.refreshFrameNow()
+                    refreshActiveFrameProducer()
                     synchronized(udpWakeLock) {
                         udpWakeLock.notifyAll()
                     }
@@ -1134,19 +1214,27 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         }
         if (isLocalPreviewActive.compareAndSet(false, true)) {
             _isLocalPreviewActiveFlow.value = true
-            val src = if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_HUD) {
-                TftMirrorSource.COCKPIT_HUD
-            } else {
-                mapEngine.startLocationTracking()
-                TftMirrorSource.LIVE_MAP
+            val src = resolvePreferredHeadlessSource()
+            activeSourceMode = src
+            _mirrorState.value = _mirrorState.value.copy(source = src, errorMessage = null)
+            when (src) {
+                TftMirrorSource.CUSTOM_MEDIA -> startCustomMediaPipeline()
+                TftMirrorSource.LIVE_MAP -> {
+                    customMediaController.stop()
+                    mapEngine.startLocationTracking()
+                    displayController.startHeadless(src)
+                }
+                else -> {
+                    customMediaController.stop()
+                    displayController.startHeadless(src)
+                }
             }
-            displayController.startHeadless(src)
             com.pulsarnav.app.debug.DebugLogRepository.wifi(
                 "TFT_DBG",
                 "Started offline 800x480 TFT bench preview (${src.name})"
             )
         } else {
-            displayController.refreshFrameNow()
+            refreshActiveFrameProducer()
         }
     }
 
@@ -1154,6 +1242,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
         val wasActive = isLocalPreviewActive.getAndSet(false)
         _isLocalPreviewActiveFlow.value = false
         if (wasActive && !isActiveSession.get()) {
+            customMediaController.stop()
             displayController.stop()
             if (!mapEngine.uiState.value.routeActive && !mapEngine.hasPendingRoute()) {
                 mapEngine.stopLocationTracking()
@@ -1219,7 +1308,7 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
 
     fun refreshDebugCockpitFrame() {
         if (isLocalPreviewActive.get() || isActiveSession.get()) {
-            displayController.refreshFrameNow()
+            refreshActiveFrameProducer()
         }
     }
 

@@ -370,11 +370,13 @@ class BikeBleForegroundService : Service {
             }
             ACTION_CYCLE_TFT_MODE -> {
                 val appSettings = com.pulsarnav.app.data.AppSettings.getInstance(this)
-                val current = appSettings.tftMirrorMode
-                val next = if (current == com.pulsarnav.app.data.AppSettings.TFT_MODE_HUD) {
-                    com.pulsarnav.app.data.AppSettings.TFT_MODE_LIVE_MAP
-                } else {
-                    com.pulsarnav.app.data.AppSettings.TFT_MODE_HUD
+                val next = when (appSettings.tftMirrorMode) {
+                    com.pulsarnav.app.data.AppSettings.TFT_MODE_LIVE_MAP ->
+                        com.pulsarnav.app.data.AppSettings.TFT_MODE_HUD
+                    com.pulsarnav.app.data.AppSettings.TFT_MODE_HUD ->
+                        com.pulsarnav.app.data.AppSettings.TFT_MODE_CUSTOM_MEDIA
+                    else ->
+                        com.pulsarnav.app.data.AppSettings.TFT_MODE_LIVE_MAP
                 }
                 TftWifiMirrorManager.getInstance(this).switchHeadlessModeIfActive(next)
                 promoteToForeground(includeMediaProjection = false, allowWifiWithoutBt = true)
@@ -709,7 +711,11 @@ class BikeBleForegroundService : Service {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             builder.addAction(com.pulsarnav.app.R.drawable.ic_launcher, "Stop Mirror", stopIntent)
-            val cycleTitle = if (com.pulsarnav.app.data.AppSettings.getInstance(this).tftMirrorMode == com.pulsarnav.app.data.AppSettings.TFT_MODE_HUD) "Map View" else "HUD View"
+            val cycleTitle = when (com.pulsarnav.app.data.AppSettings.getInstance(this).tftMirrorMode) {
+                com.pulsarnav.app.data.AppSettings.TFT_MODE_LIVE_MAP -> "HUD View"
+                com.pulsarnav.app.data.AppSettings.TFT_MODE_HUD -> "Media View"
+                else -> "Map View"
+            }
             builder.addAction(com.pulsarnav.app.R.drawable.ic_launcher, cycleTitle, cycleIntent)
             builder.addAction(com.pulsarnav.app.R.drawable.ic_launcher, "Recenter", recenterIntent)
         }

@@ -343,6 +343,7 @@ object CockpitThemeApplier {
         styleSubtleOutlinedButton(cockpit.btnConfigureTftWifi, theme)
         stylePrimaryFilledButton(cockpit.btnToggleTftHudMirror, theme)
         styleSubtleOutlinedButton(cockpit.btnCastLiveScreen, theme)
+        styleSubtleOutlinedButton(cockpit.btnPickCustomMedia, theme)
 
         cockpit.tvHomeOdometer.setTextColor(theme.accentColor)
         cockpit.tvHomeMileage.setTextColor(theme.accentColor)

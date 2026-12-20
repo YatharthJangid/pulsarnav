@@ -190,6 +190,44 @@ object TftPasswordGenerator {
     }
 }
 
+data class PendingJpegFrame(
+    val data: ByteArray,
+    val length: Int
+) {
+    val validLength: Int get() = length.coerceIn(0, data.size)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PendingJpegFrame) return false
+        val len = validLength
+        if (len != other.validLength) return false
+        for (i in 0 until len) {
+            if (data[i] != other.data[i]) return false
+        }
+        return true
+    }
+
+    override fun hashCode(): Int {
+        val len = validLength
+        var result = len
+        for (i in 0 until len) {
+            result = 31 * result + data[i].toInt()
+        }
+        return result
+    }
+
+    companion object {
+        /**
+         * Creates an isolated immutable snapshot from a potentially pooled encoder buffer
+         * so producers cannot overwrite bytes while the UDP sender thread encrypts/chunks them.
+         */
+        fun copyFrom(source: ByteArray, length: Int = source.size): PendingJpegFrame {
+            val safeLen = length.coerceIn(0, source.size)
+            return PendingJpegFrame(source.copyOf(safeLen), safeLen)
+        }
+    }
+}
+
 data class TftDebugFrame(
     val jpegBytes: ByteArray,
     val width: Int,

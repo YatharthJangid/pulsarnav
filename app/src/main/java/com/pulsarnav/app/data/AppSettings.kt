@@ -95,12 +95,18 @@ class AppSettings(context: Context) {
         const val KEY_CLUSTER_CONSOLE_TYPE = "cluster_console_type"
         const val KEY_LCD_USE_GENERAL_V2 = "lcd_use_general_v2"
 
+        const val KEY_CUSTOM_MEDIA_URI = "tft_custom_media_uri"
+        const val KEY_CUSTOM_MEDIA_TYPE = "tft_custom_media_type"
+        const val KEY_CUSTOM_MEDIA_VIEWPORT = "tft_custom_media_viewport"
+        const val KEY_CUSTOM_MEDIA_SCALE_MODE = "tft_custom_media_scale_mode"
+
         const val CLUSTER_CONSOLE_AUTO = "auto"
         const val CLUSTER_CONSOLE_TFT = "tft"
         const val CLUSTER_CONSOLE_LCD = "lcd"
 
         const val TFT_MODE_LIVE_MAP = "live_map"
         const val TFT_MODE_HUD = "cockpit_hud"
+        const val TFT_MODE_CUSTOM_MEDIA = "custom_media"
         const val CAST_LAYOUT_FILL = "fill"
         const val CAST_LAYOUT_FIT = "fit"
         const val CAST_LAYOUT_ROT90 = "rot90"
@@ -660,11 +666,56 @@ class AppSettings(context: Context) {
     var tftMirrorMode: String
         get() = when (getSafeString(KEY_TFT_MIRROR_MODE, TFT_MODE_LIVE_MAP)) {
             TFT_MODE_HUD -> TFT_MODE_HUD
+            TFT_MODE_CUSTOM_MEDIA -> TFT_MODE_CUSTOM_MEDIA
             else -> TFT_MODE_LIVE_MAP
         }
         set(value) {
-            val normalized = if (value == TFT_MODE_HUD) TFT_MODE_HUD else TFT_MODE_LIVE_MAP
+            val normalized = when (value) {
+                TFT_MODE_HUD, TFT_MODE_CUSTOM_MEDIA -> value
+                else -> TFT_MODE_LIVE_MAP
+            }
             prefs.edit().putString(KEY_TFT_MIRROR_MODE, normalized).apply()
+        }
+
+    var customMediaUri: String?
+        get() = getSafeString(KEY_CUSTOM_MEDIA_URI, "").takeIf { it.isNotBlank() }
+        set(value) {
+            val clean = value?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                prefs.edit().remove(KEY_CUSTOM_MEDIA_URI).apply()
+            } else {
+                prefs.edit().putString(KEY_CUSTOM_MEDIA_URI, clean).apply()
+            }
+        }
+
+    var customMediaType: String
+        get() = getSafeString(KEY_CUSTOM_MEDIA_TYPE, com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_IMAGE)
+            .takeIf { it.isNotBlank() } ?: com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_IMAGE
+        set(value) {
+            val normalized = when (value.uppercase(Locale.US)) {
+                com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_VIDEO ->
+                    com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_VIDEO
+                else -> com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_IMAGE
+            }
+            prefs.edit().putString(KEY_CUSTOM_MEDIA_TYPE, normalized).apply()
+        }
+
+    var customMediaViewportPreset: String
+        get() = com.pulsarnav.app.wifi.TftMediaViewportPreset
+            .fromKey(getSafeString(KEY_CUSTOM_MEDIA_VIEWPORT, com.pulsarnav.app.wifi.TftMediaViewportPreset.LEFT_COCKPIT.key))
+            .key
+        set(value) {
+            val normalized = com.pulsarnav.app.wifi.TftMediaViewportPreset.fromKey(value).key
+            prefs.edit().putString(KEY_CUSTOM_MEDIA_VIEWPORT, normalized).apply()
+        }
+
+    var customMediaScaleMode: String
+        get() = com.pulsarnav.app.wifi.TftMediaScaleMode
+            .fromKey(getSafeString(KEY_CUSTOM_MEDIA_SCALE_MODE, com.pulsarnav.app.wifi.TftMediaScaleMode.CENTER_CROP.key))
+            .key
+        set(value) {
+            val normalized = com.pulsarnav.app.wifi.TftMediaScaleMode.fromKey(value).key
+            prefs.edit().putString(KEY_CUSTOM_MEDIA_SCALE_MODE, normalized).apply()
         }
 
     var tftCastLayoutMode: String

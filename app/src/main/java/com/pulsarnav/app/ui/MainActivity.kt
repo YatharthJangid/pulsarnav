@@ -145,6 +145,30 @@ class MainActivity : AppCompatActivity() {
         uri?.let { importVaultFromUri(it) }
     }
 
+    private var pendingCustomMediaPickedCallback: (() -> Unit)? = null
+
+    private val customMediaPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val callback = pendingCustomMediaPickedCallback
+        pendingCustomMediaPickedCallback = null
+        if (uri == null) return@registerForActivityResult
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+            // Some OEM providers return temporary grants; continue for the active session.
+        }
+        appSettings.customMediaUri = uri.toString()
+        appSettings.customMediaType = com.pulsarnav.app.wifi.TftMediaViewportConfig.MEDIA_TYPE_IMAGE
+        TftWifiMirrorManager.getInstance(this).updateCustomMediaConfigIfActive()
+        callback?.invoke()
+        updateCustomMediaCockpitUi()
+        showFeedback("Wallpaper selected for TFT Custom Media")
+    }
+
     private val tftScreenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -517,6 +541,9 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     showFeedback("Voice search unavailable on this device", isAlert = true)
                 }
+            },
+            onPickCustomMedia = { onPicked ->
+                launchCustomMediaPicker(onPicked)
             },
             onClearVoiceSearchCallback = { activeNavHubSpeechCallback = null },
             onConsoleTypeChanged = { updateBikeInfoDisplay() },
@@ -1212,16 +1239,25 @@ class MainActivity : AppCompatActivity() {
             provideHapticFeedback()
             showTftWifiConfigDialog()
         }
+        binding.tabCockpit.btnPickCustomMedia.setOnClickListener {
+            provideHapticFeedback()
+            launchCustomMediaPicker(null)
+        }
         binding.tabCockpit.btnToggleTftHudMirror.setOnClickListener {
             provideHapticFeedback()
             val wifiMgr = TftWifiMirrorManager.getInstance(this)
             val mirrorState = wifiMgr.mirrorState.value
             val isSessionActive = mirrorState.status != TftMirrorStatus.IDLE && mirrorState.status != TftMirrorStatus.ERROR
             if (isSessionActive && mirrorState.source == TftMirrorSource.LIVE_SCREEN_CAST) {
-                // Seamlessly switch from Screen Cast to lock-proof Live Map / HUD
+                // Seamlessly switch from Screen Cast to lock-proof Live Map / HUD / Custom Media
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 wifiMgr.startPreferredHeadlessMirroring()
-                showFeedback("Switched to lock-proof ${if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_HUD) "HUD" else "Live Map"}")
+                val label = when (appSettings.tftMirrorMode) {
+                    AppSettings.TFT_MODE_HUD -> "HUD"
+                    AppSettings.TFT_MODE_CUSTOM_MEDIA -> "Custom Media"
+                    else -> "Live Map"
+                }
+                showFeedback("Switched to lock-proof $label")
             } else if (isSessionActive) {
                 BikeBleForegroundService.stopTftMirror(this)
                 showFeedback("TFT Wi-Fi mirror stopped")
@@ -4181,14 +4217,37 @@ class MainActivity : AppCompatActivity() {
             promptEnableWifi(PendingWifiActionType.MIRROR_HUD) { startTftHudMirror() }
             return
         }
-        val mirrorModeLabel = if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_HUD) {
-            "Cockpit HUD"
-        } else {
-            "800×480 Live Map (Maps-Only, Lock-Proof)"
+        val mirrorModeLabel = when (appSettings.tftMirrorMode) {
+            AppSettings.TFT_MODE_HUD -> "Cockpit HUD"
+            AppSettings.TFT_MODE_CUSTOM_MEDIA -> "Custom Media Wallpaper (Lock-Proof)"
+            else -> "800×480 Live Map (Maps-Only, Lock-Proof)"
         }
         TftWifiMirrorManager.getInstance(this).stopLocalDebugPreview()
         BikeBleForegroundService.startForTftCockpitMirror(this)
         showFeedback("Connecting to TFT Wi-Fi for $mirrorModeLabel...")
+    }
+
+    private fun launchCustomMediaPicker(onPicked: (() -> Unit)?) {
+        pendingCustomMediaPickedCallback = onPicked
+        try {
+            customMediaPicker.launch(arrayOf("image/jpeg", "image/png"))
+        } catch (e: Exception) {
+            pendingCustomMediaPickedCallback = null
+            showFeedback("Unable to open image picker: ${e.message}", isAlert = true)
+        }
+    }
+
+    private fun updateCustomMediaCockpitUi() {
+        val mirror = TftWifiMirrorManager.getInstance(this).mirrorState.value
+        val active = mirror.status != TftMirrorStatus.IDLE && mirror.status != TftMirrorStatus.ERROR
+        val isCustomMedia = appSettings.tftMirrorMode == AppSettings.TFT_MODE_CUSTOM_MEDIA ||
+            (active && mirror.source == TftMirrorSource.CUSTOM_MEDIA)
+        binding.tabCockpit.btnPickCustomMedia.visibility = if (isCustomMedia) View.VISIBLE else View.GONE
+        binding.tabCockpit.btnPickCustomMedia.text = if (appSettings.customMediaUri.isNullOrBlank()) {
+            "Pick Wallpaper (JPG / PNG)"
+        } else {
+            "Change Wallpaper (JPG / PNG)"
+        }
     }
 
     private fun checkLandscapeAndLaunchCast() {
@@ -4819,6 +4878,7 @@ class MainActivity : AppCompatActivity() {
                             TftMirrorSource.LIVE_MAP -> "Live Map"
                             TftMirrorSource.COCKPIT_HUD -> "HUD Mirror"
                             TftMirrorSource.LIVE_SCREEN_CAST -> "Live Cast"
+                            TftMirrorSource.CUSTOM_MEDIA -> "Custom Media"
                         }
                         String.format(
                             java.util.Locale.US,
@@ -4845,14 +4905,22 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             "Tap Config to enter VIN/WPA2 password or set orientation."
                         }
-                        val prefLabel = if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_HUD) {
-                            "Cockpit HUD (works screen-off)"
-                        } else {
-                            "Live Maps 800×480 (Google Maps Sync • works locked)"
+                        val prefLabel = when (appSettings.tftMirrorMode) {
+                            AppSettings.TFT_MODE_HUD -> "Cockpit HUD (works screen-off)"
+                            AppSettings.TFT_MODE_CUSTOM_MEDIA -> {
+                                if (appSettings.customMediaUri.isNullOrBlank()) {
+                                    "Custom Media (no wallpaper selected yet)"
+                                } else {
+                                    "Custom Media Wallpaper (auto-cropped • works locked)"
+                                }
+                            }
+                            else -> "Live Maps 800×480 (Google Maps Sync • works locked)"
                         }
                         "$prefLabel. $credHint"
                     }
                 }
+
+                updateCustomMediaCockpitUi()
 
                 val isHandshaking = mirror.status == TftMirrorStatus.CONNECTING_WIFI ||
                     mirror.status == TftMirrorStatus.WIFI_CONNECTED_WAITING_TCP
@@ -4869,10 +4937,19 @@ class MainActivity : AppCompatActivity() {
                 val isScreenCastActive = active && mirror.source == TftMirrorSource.LIVE_SCREEN_CAST
                 val isHeadlessActive = active && mirror.source != TftMirrorSource.LIVE_SCREEN_CAST
 
-                val prefIdleBtn = if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_HUD) "HUD Mirror\n(Screen Off)" else "Live Map (800×480)\n(Google Maps Sync)"
+                val prefIdleBtn = when (appSettings.tftMirrorMode) {
+                    AppSettings.TFT_MODE_HUD -> "HUD Mirror\n(Screen Off)"
+                    AppSettings.TFT_MODE_CUSTOM_MEDIA -> "Custom Media\n(Screen Off)"
+                    else -> "Live Map (800×480)\n(Google Maps Sync)"
+                }
+                val switchToLabel = when (appSettings.tftMirrorMode) {
+                    AppSettings.TFT_MODE_HUD -> "Switch to\nHUD Mirror"
+                    AppSettings.TFT_MODE_CUSTOM_MEDIA -> "Switch to\nCustom Media"
+                    else -> "Switch to\nLive Map"
+                }
                 binding.tabCockpit.btnToggleTftHudMirror.text = when {
                     isHeadlessActive -> "Stop Mirror"
-                    isScreenCastActive -> "Switch to\nLive Map"
+                    isScreenCastActive -> switchToLabel
                     else -> prefIdleBtn
                 }
                 binding.tabCockpit.btnCastLiveScreen.text = when {

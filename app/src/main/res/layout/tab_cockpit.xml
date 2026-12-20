@@ -509,6 +509,21 @@
                         app:strokeColor="@color/surface_border"
                         app:strokeWidth="1dp" />
                 </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPickCustomMedia"
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/btn_height_secondary"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="@color/surface_elevated"
+                    android:text="Pick Wallpaper (JPG / PNG)"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone"
+                    app:cornerRadius="@dimen/btn_corner_radius"
+                    app:strokeColor="@color/surface_border"
+                    app:strokeWidth="1dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

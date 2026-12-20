@@ -37,6 +37,8 @@ import com.pulsarnav.app.service.BikeBleForegroundService
 import com.pulsarnav.app.service.GoogleMapsNotificationListener
 import com.pulsarnav.app.wifi.PlaceSuggestion
 import com.pulsarnav.app.wifi.TftMapMathAndParser
+import com.pulsarnav.app.wifi.TftMediaScaleMode
+import com.pulsarnav.app.wifi.TftMediaViewportPreset
 import com.pulsarnav.app.wifi.TftMirrorStatus
 import com.pulsarnav.app.wifi.TftNavigationMapEngine
 import com.pulsarnav.app.wifi.TftPasswordGenerator
@@ -62,6 +64,7 @@ class NavigationHubController(
     private val onLaunchNavigationDestination: (String) -> Unit,
     private val onLaunchVoiceSearch: ((String) -> Unit) -> Unit = {},
     private val onClearVoiceSearchCallback: () -> Unit = {},
+    private val onPickCustomMedia: ((() -> Unit)?) -> Unit = {},
     private val onConsoleTypeChanged: () -> Unit,
     private val onHaptic: () -> Unit,
     private val onFeedback: (String, Boolean) -> Unit
@@ -213,10 +216,148 @@ class NavigationHubController(
             setTextColor(theme.textSecondaryColor)
             textSize = 12f
         }
+        val rbCustomMedia = RadioButton(activity).apply {
+            text = "Custom Media (Wallpaper JPG/PNG • Lock-Proof)"
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
         rgMirrorMode.addView(rbLiveMap)
         rgMirrorMode.addView(rbHud)
-        if (appSettings.tftMirrorMode == AppSettings.TFT_MODE_LIVE_MAP) rbLiveMap.isChecked = true else rbHud.isChecked = true
+        rgMirrorMode.addView(rbCustomMedia)
+        when (appSettings.tftMirrorMode) {
+            AppSettings.TFT_MODE_HUD -> rbHud.isChecked = true
+            AppSettings.TFT_MODE_CUSTOM_MEDIA -> rbCustomMedia.isChecked = true
+            else -> rbLiveMap.isChecked = true
+        }
         container.addView(rgMirrorMode)
+
+        val tvMediaHeader = TextView(activity).apply {
+            text = "Custom Wallpaper & Safe Viewport (NS400Z):"
+            textSize = 12f
+            setPadding(0, dp(12), 0, dp(4))
+            setTextColor(theme.textPrimaryColor)
+        }
+        container.addView(tvMediaHeader)
+
+        val tvMediaStatus = TextView(activity).apply {
+            textSize = 11f
+            setTextColor(theme.accentColor)
+            setPadding(0, 0, 0, dp(6))
+        }
+        fun refreshMediaStatusText() {
+            val savedUri = appSettings.customMediaUri
+            tvMediaStatus.text = if (savedUri.isNullOrBlank()) {
+                "No wallpaper selected yet. Pick a JPG or PNG below."
+            } else {
+                val parsed = Uri.parse(savedUri)
+                val readable = try {
+                    activity.contentResolver.openFileDescriptor(parsed, "r")?.use { true } ?: false
+                } catch (_: Exception) {
+                    false
+                }
+                if (readable) {
+                    val label = parsed.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Selected image" } ?: "Selected image"
+                    "Selected: $label"
+                } else {
+                    "Persisted wallpaper unreadable (re-pick JPG/PNG)."
+                }
+            }
+        }
+        refreshMediaStatusText()
+        container.addView(tvMediaStatus)
+
+        val btnPickMedia = MaterialButton(activity).apply {
+            text = "Pick Wallpaper (JPG / PNG)"
+            textSize = 12f
+            setTextColor(theme.textPrimaryColor)
+            backgroundTintList = ColorStateList.valueOf(theme.subtleColor)
+            strokeColor = ColorStateList.valueOf(theme.cardBorderColor)
+            strokeWidth = dp(1)
+            setOnClickListener {
+                onHaptic()
+                onPickCustomMedia {
+                    refreshMediaStatusText()
+                }
+            }
+        }
+        container.addView(btnPickMedia)
+
+        val tvMediaViewportLabel = TextView(activity).apply {
+            text = "Media Viewport:"
+            textSize = 11f
+            setPadding(0, dp(8), 0, dp(2))
+            setTextColor(theme.textSecondaryColor)
+        }
+        container.addView(tvMediaViewportLabel)
+
+        val rgMediaViewport = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
+        val rbVpLeft = RadioButton(activity).apply {
+            text = TftMediaViewportPreset.LEFT_COCKPIT.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        val rbVpTop = RadioButton(activity).apply {
+            text = TftMediaViewportPreset.TOP_PANORAMA.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        val rbVpFull = RadioButton(activity).apply {
+            text = TftMediaViewportPreset.FULL_CANVAS.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        rgMediaViewport.addView(rbVpLeft)
+        rgMediaViewport.addView(rbVpTop)
+        rgMediaViewport.addView(rbVpFull)
+        when (TftMediaViewportPreset.fromKey(appSettings.customMediaViewportPreset)) {
+            TftMediaViewportPreset.TOP_PANORAMA -> rbVpTop.isChecked = true
+            TftMediaViewportPreset.FULL_CANVAS -> rbVpFull.isChecked = true
+            TftMediaViewportPreset.LEFT_COCKPIT -> rbVpLeft.isChecked = true
+        }
+        container.addView(rgMediaViewport)
+
+        val tvMediaScaleLabel = TextView(activity).apply {
+            text = "Media Scaling:"
+            textSize = 11f
+            setPadding(0, dp(6), 0, dp(2))
+            setTextColor(theme.textSecondaryColor)
+        }
+        container.addView(tvMediaScaleLabel)
+
+        val rgMediaScale = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
+        val rbScaleCrop = RadioButton(activity).apply {
+            text = TftMediaScaleMode.CENTER_CROP.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        val rbScaleFit = RadioButton(activity).apply {
+            text = TftMediaScaleMode.FIT_LETTERBOX.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        rgMediaScale.addView(rbScaleCrop)
+        rgMediaScale.addView(rbScaleFit)
+        when (TftMediaScaleMode.fromKey(appSettings.customMediaScaleMode)) {
+            TftMediaScaleMode.FIT_LETTERBOX -> rbScaleFit.isChecked = true
+            TftMediaScaleMode.CENTER_CROP -> rbScaleCrop.isChecked = true
+        }
+        container.addView(rgMediaScale)
+
+        val liveMediaApply = {
+            appSettings.customMediaViewportPreset = when {
+                rbVpTop.isChecked -> TftMediaViewportPreset.TOP_PANORAMA.key
+                rbVpFull.isChecked -> TftMediaViewportPreset.FULL_CANVAS.key
+                else -> TftMediaViewportPreset.LEFT_COCKPIT.key
+            }
+            appSettings.customMediaScaleMode = if (rbScaleFit.isChecked) {
+                TftMediaScaleMode.FIT_LETTERBOX.key
+            } else {
+                TftMediaScaleMode.CENTER_CROP.key
+            }
+            TftWifiMirrorManager.getInstance(activity).updateCustomMediaConfigIfActive()
+        }
+        rgMediaViewport.setOnCheckedChangeListener { _, _ -> liveMediaApply() }
+        rgMediaScale.setOnCheckedChangeListener { _, _ -> liveMediaApply() }
 
         val tvCastHeader = TextView(activity).apply {
             text = "Cast App NS400Z Safe Viewport & Landscape:"
@@ -308,8 +449,22 @@ class NavigationHubController(
                     rbConsoleLcd.isChecked -> AppSettings.CLUSTER_CONSOLE_LCD
                     else -> AppSettings.CLUSTER_CONSOLE_AUTO
                 }
-                val nextMode = if (rbLiveMap.isChecked) AppSettings.TFT_MODE_LIVE_MAP else AppSettings.TFT_MODE_HUD
+                val nextMode = when {
+                    rbHud.isChecked -> AppSettings.TFT_MODE_HUD
+                    rbCustomMedia.isChecked -> AppSettings.TFT_MODE_CUSTOM_MEDIA
+                    else -> AppSettings.TFT_MODE_LIVE_MAP
+                }
                 appSettings.tftMirrorMode = nextMode
+                appSettings.customMediaViewportPreset = when {
+                    rbVpTop.isChecked -> TftMediaViewportPreset.TOP_PANORAMA.key
+                    rbVpFull.isChecked -> TftMediaViewportPreset.FULL_CANVAS.key
+                    else -> TftMediaViewportPreset.LEFT_COCKPIT.key
+                }
+                appSettings.customMediaScaleMode = if (rbScaleFit.isChecked) {
+                    TftMediaScaleMode.FIT_LETTERBOX.key
+                } else {
+                    TftMediaScaleMode.CENTER_CROP.key
+                }
                 appSettings.tftCastLayoutMode = when {
                     rbCastFill.isChecked -> AppSettings.CAST_LAYOUT_FILL
                     rbCastRot90.isChecked -> AppSettings.CAST_LAYOUT_ROT90
@@ -318,7 +473,9 @@ class NavigationHubController(
                 appSettings.isTftCastAutoOpenMapsEnabled = cbAutoOpenMaps.isChecked
                 appSettings.isTftCastAlignLeftEnabled = cbAlignLeft.isChecked
                 appSettings.isTftCastForceLandscapeEnabled = cbForceLandscape.isChecked
-                TftWifiMirrorManager.getInstance(activity).switchHeadlessModeIfActive(nextMode)
+                val wifiMgr = TftWifiMirrorManager.getInstance(activity)
+                wifiMgr.switchHeadlessModeIfActive(nextMode)
+                wifiMgr.updateCustomMediaConfigIfActive()
                 onConsoleTypeChanged()
                 if (!isWifiEnabled()) {
                     onFeedback("TFT settings saved • Remember to turn on Wi-Fi before casting", true)
