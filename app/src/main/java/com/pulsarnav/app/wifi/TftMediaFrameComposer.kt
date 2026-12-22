@@ -86,13 +86,40 @@ enum class TftMediaScaleMode(
 }
 
 /**
- * Configuration snapshot passed to [TftFrameProducer] implementations (static image now, video in Phase 2).
+ * Video playback frame-rate cap paired with a safe per-frame JPEG byte budget so higher
+ * FPS presets stay inside the NS400Z cluster's 550 µs/packet UDP pacing envelope.
+ */
+enum class TftMediaFpsPreset(
+    val key: String,
+    val fps: Int,
+    val frameIntervalUs: Long,
+    val targetJpegBytes: Int,
+    val label: String
+) {
+    FPS_15("15", 15, 66_667L, 22_000, "15 FPS (Safe • Sharp)"),
+    FPS_20("20", 20, 50_000L, 18_000, "20 FPS (Balanced)"),
+    FPS_24("24", 24, 41_667L, 15_000, "24 FPS (Smooth)"),
+    FPS_30("30", 30, 33_333L, 12_000, "30 FPS (Max • Lower Detail)");
+
+    companion object {
+        fun fromKey(raw: String?): TftMediaFpsPreset {
+            val clean = raw?.trim()
+            return values().firstOrNull {
+                it.key.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
+            } ?: FPS_15
+        }
+    }
+}
+
+/**
+ * Configuration snapshot passed to [TftFrameProducer] implementations (static image and video).
  */
 data class TftMediaViewportConfig(
     val viewportPreset: TftMediaViewportPreset = TftMediaViewportPreset.LEFT_COCKPIT,
     val scaleMode: TftMediaScaleMode = TftMediaScaleMode.CENTER_CROP,
     val mediaUri: String? = null,
-    val mediaType: String = MEDIA_TYPE_IMAGE
+    val mediaType: String = MEDIA_TYPE_IMAGE,
+    val fpsPreset: TftMediaFpsPreset = TftMediaFpsPreset.FPS_15
 ) {
     companion object {
         const val MEDIA_TYPE_IMAGE = "IMAGE"

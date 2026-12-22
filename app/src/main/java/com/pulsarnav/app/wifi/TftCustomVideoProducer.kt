@@ -30,9 +30,7 @@ class TftCustomVideoProducer(
 
     companion object {
         private const val TAG = "TftCustomVideo"
-        const val MIN_FRAME_INTERVAL_MS = 67L // ~15 FPS cap matching TFT redraw cadence
-        private const val MIN_FRAME_PTS_STEP_US = 66_000L
-        private const val LATE_FRAME_DROP_US = 40_000L
+        const val MIN_FRAME_INTERVAL_MS = 67L // Legacy 15 FPS default reference
         private const val STARVATION_GUARD_MS = 250L
         private const val TELEMETRY_INTERVAL_MS = 2_000L
         private const val MAX_INPUT_PUMP_PER_ITER = 4
@@ -318,13 +316,14 @@ class TftCustomVideoProducer(
             Log.i(TAG, "Decoding video track $videoTrackIndex ($codecName / $selectedMime, src=$srcSizeLabel, rot=$rotationDegrees°)")
 
             val bufferInfo = MediaCodec.BufferInfo()
+            val framePacer = TftVideoFramePacer()
             var inputEos = false
             var outputEos = false
             var currentQuality = INITIAL_JPEG_QUALITY
             var firstPtsUs = Long.MIN_VALUE
             var playbackStartNs = 0L
-            var lastEncodedPtsUs = Long.MIN_VALUE
             var lastEmittedWallMs = 0L
+            var lastActiveFpsPreset = currentConfig?.fpsPreset ?: TftMediaFpsPreset.FPS_15
             var framesDecodedInPass = 0
             var consecutiveEmptyEos = 0
 
@@ -335,21 +334,31 @@ class TftCustomVideoProducer(
             var statsDroppedLate = 0
             var statsSampleMsSum = 0f
             var statsJpegMsSum = 0f
+            var statsBytesSum = 0L
 
             while (running && !reloadRequested && !Thread.currentThread().isInterrupted) {
                 if (streamingPaused.get()) {
                     // Hold position while the cluster pauses mirroring; re-anchor on resume.
                     firstPtsUs = Long.MIN_VALUE
                     playbackStartNs = 0L
-                    lastEncodedPtsUs = Long.MIN_VALUE
+                    framePacer.reset()
                     statsWindowStartMs = SystemClock.elapsedRealtime()
                     statsEncoded = 0
                     statsSkippedFps = 0
                     statsDroppedLate = 0
                     statsSampleMsSum = 0f
                     statsJpegMsSum = 0f
+                    statsBytesSum = 0L
                     if (!sleepInterruptibly(50L)) break
                     continue
+                }
+
+                // Pick up live FPS preset changes without reopening MediaExtractor/MediaCodec.
+                val loopFpsPreset = currentConfig?.fpsPreset ?: TftMediaFpsPreset.FPS_15
+                if (loopFpsPreset != lastActiveFpsPreset) {
+                    lastActiveFpsPreset = loopFpsPreset
+                    framePacer.reset()
+                    forceNextFrameEncode = true
                 }
 
                 // Pump up to MAX_INPUT_PUMP_PER_ITER input buffers with 0 timeout so feeding never stalls behind output waits.
@@ -438,20 +447,29 @@ class TftCustomVideoProducer(
                                         playbackStartNs = SystemClock.elapsedRealtimeNanos()
                                     }
 
+                                    val activePreset = currentConfig?.fpsPreset ?: lastActiveFpsPreset
+                                    if (activePreset != lastActiveFpsPreset) {
+                                        lastActiveFpsPreset = activePreset
+                                        framePacer.reset()
+                                    }
+
                                     val elapsedUs = (SystemClock.elapsedRealtimeNanos() - playbackStartNs) / 1000L
                                     val videoTimeUs = ptsUs - firstPtsUs
+                                    val lateDropUs = TftVideoFramePacer.lateDropThresholdUs(activePreset)
 
-                                    val skipForFpsCap = !forced &&
-                                        lastEncodedPtsUs != Long.MIN_VALUE &&
-                                        (ptsUs - lastEncodedPtsUs) < MIN_FRAME_PTS_STEP_US
+                                    val selectedByFpsGrid = framePacer.shouldSelectFrame(
+                                        ptsUs = ptsUs,
+                                        fpsPreset = activePreset,
+                                        forced = forced
+                                    )
 
                                     val nowWallMs = SystemClock.elapsedRealtime()
                                     val dropAsLate = !forced &&
-                                        videoTimeUs < elapsedUs - LATE_FRAME_DROP_US &&
+                                        videoTimeUs < elapsedUs - lateDropUs &&
                                         lastEmittedWallMs > 0L &&
                                         (nowWallMs - lastEmittedWallMs) < STARVATION_GUARD_MS
 
-                                    if (skipForFpsCap) {
+                                    if (!selectedByFpsGrid) {
                                         statsSkippedFps++
                                     } else if (dropAsLate) {
                                         statsDroppedLate++
@@ -486,15 +504,16 @@ class TftCustomVideoProducer(
                                                 if (encoded != null) {
                                                     forceNextFrameEncode = false
                                                     lastEncoded = encoded
-                                                    lastEncodedPtsUs = ptsUs
                                                     lastEmittedWallMs = SystemClock.elapsedRealtime()
                                                     statsEncoded++
                                                     statsSampleMsSum += lastSampleMs
                                                     statsJpegMsSum += lastJpegMs
-                                                    currentQuality = TftUdpFrameEncoder.selectNextQuality(
-                                                        encoded.quality,
-                                                        encoded.byteSize
-                                                    ).coerceIn(TftWifiProtocol.UDP_MIN_JPEG_QUALITY, 90)
+                                                    statsBytesSum += encoded.byteSize
+                                                    currentQuality = TftVideoFramePacer.adjustQualityForTargetBytes(
+                                                        currentQuality = encoded.quality,
+                                                        encodedByteSize = encoded.byteSize,
+                                                        targetJpegBytes = activeCfg.fpsPreset.targetJpegBytes
+                                                    )
                                                     frameCallback?.invoke(encoded.bytes, encoded.quality, encoded.byteSize)
                                                 }
                                             }
@@ -531,13 +550,17 @@ class TftCustomVideoProducer(
                     val encodedFps = if (windowMs > 0L) (statsEncoded * 1000f) / windowMs.toFloat() else 0f
                     val avgSampleMs = if (statsEncoded > 0) statsSampleMsSum / statsEncoded else 0f
                     val avgJpegMs = if (statsEncoded > 0) statsJpegMsSum / statsEncoded else 0f
+                    val avgBytes = if (statsEncoded > 0) statsBytesSum / statsEncoded else 0L
+                    val telemetryFps = currentConfig?.fpsPreset?.fps ?: lastActiveFpsPreset.fps
                     com.pulsarnav.app.debug.DebugLogRepository.wifi(
                         "TFT_VIDEO",
                         String.format(
                             java.util.Locale.US,
-                            "codec=%s src=%s sampleMs=%.2f jpegMs=%.2f encodedFps=%.1f skippedFpsCap=%d droppedLate=%d",
+                            "codec=%s src=%s targetFps=%d avgBytes=%d sampleMs=%.2f jpegMs=%.2f encodedFps=%.1f skippedFpsCap=%d droppedLate=%d",
                             codecName,
                             srcSizeLabel,
+                            telemetryFps,
+                            avgBytes,
                             avgSampleMs,
                             avgJpegMs,
                             encodedFps,
@@ -551,6 +574,7 @@ class TftCustomVideoProducer(
                     statsDroppedLate = 0
                     statsSampleMsSum = 0f
                     statsJpegMsSum = 0f
+                    statsBytesSum = 0L
                 }
 
                 if (outputEos) {
@@ -574,7 +598,7 @@ class TftCustomVideoProducer(
                     outputEos = false
                     firstPtsUs = Long.MIN_VALUE
                     playbackStartNs = 0L
-                    lastEncodedPtsUs = Long.MIN_VALUE
+                    framePacer.reset()
                     framesDecodedInPass = 0
                 }
             }

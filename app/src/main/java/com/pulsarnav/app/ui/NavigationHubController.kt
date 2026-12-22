@@ -37,6 +37,7 @@ import com.pulsarnav.app.service.BikeBleForegroundService
 import com.pulsarnav.app.service.GoogleMapsNotificationListener
 import com.pulsarnav.app.wifi.PlaceSuggestion
 import com.pulsarnav.app.wifi.TftMapMathAndParser
+import com.pulsarnav.app.wifi.TftMediaFpsPreset
 import com.pulsarnav.app.wifi.TftMediaScaleMode
 import com.pulsarnav.app.wifi.TftMediaViewportPreset
 import com.pulsarnav.app.wifi.TftMirrorStatus
@@ -369,6 +370,64 @@ class NavigationHubController(
         }
         container.addView(rgMediaScale)
 
+        val tvMediaFpsLabel = TextView(activity).apply {
+            text = "Video FPS Cap:"
+            textSize = 11f
+            setPadding(0, dp(6), 0, dp(2))
+            setTextColor(theme.textSecondaryColor)
+        }
+        container.addView(tvMediaFpsLabel)
+
+        val tvMediaFpsHint = TextView(activity).apply {
+            text = "15–20 FPS is safest on cluster Wi-Fi; 24–30 FPS lowers per-frame JPEG detail to fit the 550 µs UDP budget."
+            textSize = 10.5f
+            setPadding(0, 0, 0, dp(2))
+            setTextColor(theme.textSecondaryColor)
+        }
+        container.addView(tvMediaFpsHint)
+
+        val rgMediaFps = RadioGroup(activity).apply { orientation = RadioGroup.VERTICAL }
+        val rbFps15 = RadioButton(activity).apply {
+            text = TftMediaFpsPreset.FPS_15.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        val rbFps20 = RadioButton(activity).apply {
+            text = TftMediaFpsPreset.FPS_20.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        val rbFps24 = RadioButton(activity).apply {
+            text = TftMediaFpsPreset.FPS_24.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        val rbFps30 = RadioButton(activity).apply {
+            text = TftMediaFpsPreset.FPS_30.label
+            setTextColor(theme.textSecondaryColor)
+            textSize = 12f
+        }
+        rgMediaFps.addView(rbFps15)
+        rgMediaFps.addView(rbFps20)
+        rgMediaFps.addView(rbFps24)
+        rgMediaFps.addView(rbFps30)
+        when (TftMediaFpsPreset.fromKey(appSettings.customMediaFpsPreset)) {
+            TftMediaFpsPreset.FPS_20 -> rbFps20.isChecked = true
+            TftMediaFpsPreset.FPS_24 -> rbFps24.isChecked = true
+            TftMediaFpsPreset.FPS_30 -> rbFps30.isChecked = true
+            TftMediaFpsPreset.FPS_15 -> rbFps15.isChecked = true
+        }
+        container.addView(rgMediaFps)
+
+        val resolveSelectedFpsKey = {
+            when {
+                rbFps20.isChecked -> TftMediaFpsPreset.FPS_20.key
+                rbFps24.isChecked -> TftMediaFpsPreset.FPS_24.key
+                rbFps30.isChecked -> TftMediaFpsPreset.FPS_30.key
+                else -> TftMediaFpsPreset.FPS_15.key
+            }
+        }
+
         val liveMediaApply = {
             appSettings.customMediaViewportPreset = when {
                 rbVpTop.isChecked -> TftMediaViewportPreset.TOP_PANORAMA.key
@@ -380,10 +439,12 @@ class NavigationHubController(
             } else {
                 TftMediaScaleMode.CENTER_CROP.key
             }
+            appSettings.customMediaFpsPreset = resolveSelectedFpsKey()
             TftWifiMirrorManager.getInstance(activity).updateCustomMediaConfigIfActive()
         }
         rgMediaViewport.setOnCheckedChangeListener { _, _ -> liveMediaApply() }
         rgMediaScale.setOnCheckedChangeListener { _, _ -> liveMediaApply() }
+        rgMediaFps.setOnCheckedChangeListener { _, _ -> liveMediaApply() }
 
         val tvCastHeader = TextView(activity).apply {
             text = "Cast App NS400Z Safe Viewport & Landscape:"
@@ -513,6 +574,7 @@ class NavigationHubController(
                 } else {
                     TftMediaScaleMode.CENTER_CROP.key
                 }
+                appSettings.customMediaFpsPreset = resolveSelectedFpsKey()
                 appSettings.tftCastLayoutMode = when {
                     rbCastFill.isChecked -> AppSettings.CAST_LAYOUT_FILL
                     rbCastRot90.isChecked -> AppSettings.CAST_LAYOUT_ROT90

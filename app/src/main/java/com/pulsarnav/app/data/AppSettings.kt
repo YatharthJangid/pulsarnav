@@ -100,6 +100,7 @@ class AppSettings(context: Context) {
         const val KEY_CUSTOM_MEDIA_TYPE = "tft_custom_media_type"
         const val KEY_CUSTOM_MEDIA_VIEWPORT = "tft_custom_media_viewport"
         const val KEY_CUSTOM_MEDIA_SCALE_MODE = "tft_custom_media_scale_mode"
+        const val KEY_CUSTOM_MEDIA_FPS_PRESET = "tft_custom_media_fps_preset"
 
         const val CLUSTER_CONSOLE_AUTO = "auto"
         const val CLUSTER_CONSOLE_TFT = "tft"
@@ -206,6 +207,8 @@ class AppSettings(context: Context) {
                 KEY_FAV_PLACE_LAT, KEY_FAV_PLACE_LNG, KEY_SMS_REJECT_MESSAGE,
                 KEY_FUEL_SORT_ORDER, KEY_CLUSTER_CONSOLE_TYPE ->
                     RestoreAction.PutString(value.toString())
+                KEY_CUSTOM_MEDIA_FPS_PRESET ->
+                    RestoreAction.PutString(com.pulsarnav.app.wifi.TftMediaFpsPreset.fromKey(value.toString()).key)
                 KEY_AUTO_PARK, KEY_RIDE_TRACKING, KEY_MEDIA_CONTROL, KEY_WHATSAPP_ALERTS,
                 KEY_MAINTENANCE_ALERTS, KEY_TELEMETRY_SYNC, KEY_AUTO_CONNECT,
                 KEY_AUTO_UPDATE_CHECK_ENABLED,
@@ -729,6 +732,15 @@ class AppSettings(context: Context) {
         set(value) {
             val normalized = com.pulsarnav.app.wifi.TftMediaScaleMode.fromKey(value).key
             prefs.edit().putString(KEY_CUSTOM_MEDIA_SCALE_MODE, normalized).apply()
+        }
+
+    var customMediaFpsPreset: String
+        get() = com.pulsarnav.app.wifi.TftMediaFpsPreset
+            .fromKey(getSafeString(KEY_CUSTOM_MEDIA_FPS_PRESET, com.pulsarnav.app.wifi.TftMediaFpsPreset.FPS_15.key))
+            .key
+        set(value) {
+            val normalized = com.pulsarnav.app.wifi.TftMediaFpsPreset.fromKey(value).key
+            prefs.edit().putString(KEY_CUSTOM_MEDIA_FPS_PRESET, normalized).apply()
         }
 
     var tftCastLayoutMode: String

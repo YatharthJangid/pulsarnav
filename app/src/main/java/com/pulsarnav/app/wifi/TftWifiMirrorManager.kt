@@ -283,7 +283,8 @@ class TftWifiMirrorManager private constructor(private val context: Context) {
             viewportPreset = TftMediaViewportPreset.fromKey(appSettings.customMediaViewportPreset),
             scaleMode = TftMediaScaleMode.fromKey(appSettings.customMediaScaleMode),
             mediaUri = appSettings.customMediaUri,
-            mediaType = appSettings.customMediaType
+            mediaType = appSettings.customMediaType,
+            fpsPreset = TftMediaFpsPreset.fromKey(appSettings.customMediaFpsPreset)
         )
     }
 
