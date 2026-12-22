@@ -214,6 +214,72 @@ class TftYuvViewportSamplerTest {
     }
 
     @Test
+    fun `reused YuvScratchBuffers matches fresh call across all rotations and sizes`() {
+        val scratch = YuvScratchBuffers()
+        val canvasW = 24
+        val canvasH = 16
+        val reusedOut = IntArray(canvasW * canvasH)
+        val cases = listOf(
+            Triple(6, 4, IntRect(1, 0, 5, 4)),   // padded cropRect
+            Triple(8, 6, IntRect(0, 0, 8, 6)),   // larger frame
+            Triple(4, 4, IntRect(0, 0, 4, 4))    // smaller square frame
+        )
+        val viewports = listOf(
+            IntRect(2, 2, 18, 12),
+            IntRect(4, 1, 20, 15),
+            IntRect(0, 0, 24, 16)
+        )
+        val rotations = listOf(0, 90, 180, 270)
+
+        for ((caseIdx, spec) in cases.withIndex()) {
+            val (w, h, crop) = spec
+            val yRowStride = w + 4
+            val uvRowStride = ((w + 1) / 2) * 2 + 2
+            val yArr = ByteArray(yRowStride * h) { idx -> (24 + ((idx * 13 + caseIdx * 7) % 190)).toByte() }
+            val uArr = ByteArray(uvRowStride * ((h + 1) / 2)) { idx -> (40 + ((idx * 17 + caseIdx * 11) % 180)).toByte() }
+            val vArr = ByteArray(uvRowStride * ((h + 1) / 2)) { idx -> (50 + ((idx * 19 + caseIdx * 5) % 170)).toByte() }
+
+            val planes = YuvFramePlanes(
+                y = YuvPlaneData(ByteBuffer.wrap(yArr), rowStride = yRowStride, pixelStride = 1),
+                u = YuvPlaneData(ByteBuffer.wrap(uArr), rowStride = uvRowStride, pixelStride = 2),
+                v = YuvPlaneData(ByteBuffer.wrap(vArr).apply { position(1) }.slice(), rowStride = uvRowStride, pixelStride = 2),
+                width = w,
+                height = h,
+                cropRect = crop
+            )
+
+            for (rot in rotations) {
+                val vp = viewports[caseIdx]
+                val freshOut = IntArray(canvasW * canvasH) { 0xFF0A0B0C.toInt() }
+                val freshPlacement = TftYuvViewportSampler.sampleIntoPixels(
+                    planes = planes,
+                    rotationDegrees = rot,
+                    viewport = vp,
+                    scaleMode = TftMediaScaleMode.CENTER_CROP,
+                    outPixels = freshOut,
+                    canvasW = canvasW,
+                    canvasH = canvasH,
+                    scratch = null
+                )
+                val reusedPlacement = TftYuvViewportSampler.sampleIntoPixels(
+                    planes = planes,
+                    rotationDegrees = rot,
+                    viewport = vp,
+                    scaleMode = TftMediaScaleMode.CENTER_CROP,
+                    outPixels = reusedOut,
+                    canvasW = canvasW,
+                    canvasH = canvasH,
+                    scratch = scratch
+                )
+                assertEquals("placement mismatch w=$w h=$h rot=$rot", freshPlacement, reusedPlacement)
+                for (i in freshOut.indices) {
+                    assertEquals("pixel mismatch at $i w=$w h=$h rot=$rot", freshOut[i], reusedOut[i])
+                }
+            }
+        }
+    }
+
+    @Test
     fun `detectMediaType handles standard MIMEs and octet-stream extension fallbacks`() {
         assertEquals(
             TftMediaViewportConfig.MEDIA_TYPE_VIDEO,

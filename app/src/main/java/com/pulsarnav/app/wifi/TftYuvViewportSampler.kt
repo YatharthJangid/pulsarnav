@@ -26,6 +26,53 @@ data class YuvFramePlanes(
 )
 
 /**
+ * Reusable heap scratch storage for [TftYuvViewportSampler.sampleIntoPixels].
+ *
+ * Keeps per-frame YUV bulk copies and coordinate lookup tables off the GC heap and skips
+ * re-clearing black shroud pixels when the destination rect and `outPixels` reference are unchanged.
+ */
+class YuvScratchBuffers {
+    internal var yBytes: ByteArray = ByteArray(0)
+    internal var uBytes: ByteArray = ByteArray(0)
+    internal var vBytes: ByteArray = ByteArray(0)
+    internal var xCoords: IntArray = IntArray(0)
+    internal var yCoords: IntArray = IntArray(0)
+    internal var lastDstLeft: Int = -1
+    internal var lastDstTop: Int = -1
+    internal var lastDstRight: Int = -1
+    internal var lastDstBottom: Int = -1
+    internal var lastCanvasW: Int = -1
+    internal var lastCanvasH: Int = -1
+    internal var lastOutPixels: IntArray? = null
+
+    internal fun copyPlaneY(buf: ByteBuffer, len: Int): ByteArray {
+        val arr = if (yBytes.size >= len) yBytes else ByteArray(len).also { yBytes = it }
+        buf.duplicate().get(arr, 0, len)
+        return arr
+    }
+
+    internal fun copyPlaneU(buf: ByteBuffer, len: Int): ByteArray {
+        val arr = if (uBytes.size >= len) uBytes else ByteArray(len).also { uBytes = it }
+        buf.duplicate().get(arr, 0, len)
+        return arr
+    }
+
+    internal fun copyPlaneV(buf: ByteBuffer, len: Int): ByteArray {
+        val arr = if (vBytes.size >= len) vBytes else ByteArray(len).also { vBytes = it }
+        buf.duplicate().get(arr, 0, len)
+        return arr
+    }
+
+    internal fun ensureXCoords(size: Int): IntArray {
+        return if (xCoords.size >= size) xCoords else IntArray(size).also { xCoords = it }
+    }
+
+    internal fun ensureYCoords(size: Int): IntArray {
+        return if (yCoords.size >= size) yCoords else IntArray(size).also { yCoords = it }
+    }
+}
+
+/**
  * Pure-Kotlin direct YUV420 -> safe-viewport ARGB sampler (no Android dependencies, no
  * full-resolution intermediate Bitmap allocation).
  *
@@ -111,6 +158,10 @@ object TftYuvViewportSampler {
     /**
      * Samples [planes] directly into [outPixels] (`canvasW × canvasH`), clearing all pixels
      * outside `dstRect` to solid `#000000` for minimal JPEG entropy over UDP 5556.
+     *
+     * Pass a reusable [scratch] instance in hot video loops to bulk-copy each Y/U/V plane once
+     * into heap `ByteArray`s, reuse coordinate lookup tables, eliminate per-pixel allocations,
+     * and skip redundant border fills when `dstRect` and [outPixels] are unchanged.
      */
     fun sampleIntoPixels(
         planes: YuvFramePlanes,
@@ -119,11 +170,16 @@ object TftYuvViewportSampler {
         scaleMode: TftMediaScaleMode,
         outPixels: IntArray,
         canvasW: Int = TftWifiProtocol.TFT_WIDTH,
-        canvasH: Int = TftWifiProtocol.TFT_HEIGHT
+        canvasH: Int = TftWifiProtocol.TFT_HEIGHT,
+        scratch: YuvScratchBuffers? = null
     ): TftCropPlacement {
-        Arrays.fill(outPixels, BLACK_ARGB)
-
-        if (planes.width <= 0 || planes.height <= 0 || outPixels.isEmpty()) {
+        if (planes.width <= 0 || planes.height <= 0 || outPixels.isEmpty() || canvasW <= 0 || canvasH <= 0) {
+            if (outPixels.isNotEmpty()) {
+                Arrays.fill(outPixels, BLACK_ARGB)
+            }
+            if (scratch != null) {
+                scratch.lastOutPixels = null
+            }
             return TftCropPlacement(IntRect(0, 0, 1, 1), viewport)
         }
 
@@ -137,28 +193,74 @@ object TftYuvViewportSampler {
             scaleMode = scaleMode
         )
 
-        val yBuf = planes.y.buffer
-        val uBuf = planes.u.buffer
-        val vBuf = planes.v.buffer
-        if (yBuf.limit() <= 0 || yBuf.remaining() <= 0 ||
-            uBuf.limit() <= 0 || uBuf.remaining() <= 0 ||
-            vBuf.limit() <= 0 || vBuf.remaining() <= 0
-        ) {
-            return placement
-        }
-
         val dst = placement.dstRect
         val src = placement.srcRect
         val dstLeft = dst.left.coerceIn(0, canvasW - 1)
         val dstTop = dst.top.coerceIn(0, canvasH - 1)
         val dstRight = dst.right.coerceIn(dstLeft + 1, canvasW)
         val dstBottom = dst.bottom.coerceIn(dstTop + 1, canvasH)
+
+        val needBorderClear = scratch == null ||
+            scratch.lastOutPixels !== outPixels ||
+            scratch.lastCanvasW != canvasW ||
+            scratch.lastCanvasH != canvasH ||
+            scratch.lastDstLeft != dstLeft ||
+            scratch.lastDstTop != dstTop ||
+            scratch.lastDstRight != dstRight ||
+            scratch.lastDstBottom != dstBottom
+
+        val yBuf = planes.y.buffer
+        val uBuf = planes.u.buffer
+        val vBuf = planes.v.buffer
+        val yLen = yBuf.remaining()
+        val uLen = uBuf.remaining()
+        val vLen = vBuf.remaining()
+
+        if (yBuf.limit() <= 0 || yLen <= 0 ||
+            uBuf.limit() <= 0 || uLen <= 0 ||
+            vBuf.limit() <= 0 || vLen <= 0
+        ) {
+            Arrays.fill(outPixels, BLACK_ARGB)
+            if (scratch != null) {
+                scratch.lastOutPixels = outPixels
+                scratch.lastDstLeft = -1
+            }
+            return placement
+        }
+
+        if (needBorderClear) {
+            Arrays.fill(outPixels, BLACK_ARGB)
+            if (scratch != null) {
+                scratch.lastOutPixels = outPixels
+                scratch.lastCanvasW = canvasW
+                scratch.lastCanvasH = canvasH
+                scratch.lastDstLeft = dstLeft
+                scratch.lastDstTop = dstTop
+                scratch.lastDstRight = dstRight
+                scratch.lastDstBottom = dstBottom
+            }
+        }
+
+        val activeScratch = scratch ?: YuvScratchBuffers()
+        val yArr = activeScratch.copyPlaneY(yBuf, yLen)
+        val uArr = activeScratch.copyPlaneU(uBuf, uLen)
+        val vArr = activeScratch.copyPlaneV(vBuf, vLen)
+        val yMaxIdx = yLen - 1
+        val uMaxIdx = uLen - 1
+        val vMaxIdx = vLen - 1
+
         val dstW = (dstRight - dstLeft).coerceAtLeast(1)
         val dstH = (dstBottom - dstTop).coerceAtLeast(1)
         val srcW = src.width
         val srcH = src.height
         val srcLeft = src.left
         val srcTop = src.top
+        val cropLeft = safeCrop.left
+        val cropTop = safeCrop.top
+        val cropRightMax = safeCrop.right - 1
+        val cropBottomMax = safeCrop.bottom - 1
+        val cw = safeCrop.width
+        val ch = safeCrop.height
 
         val yRowStride = planes.y.rowStride.coerceAtLeast(1)
         val yPixStride = planes.y.pixelStride.coerceAtLeast(1)
@@ -166,36 +268,132 @@ object TftYuvViewportSampler {
         val uPixStride = planes.u.pixelStride.coerceAtLeast(1)
         val vRowStride = planes.v.rowStride.coerceAtLeast(1)
         val vPixStride = planes.v.pixelStride.coerceAtLeast(1)
-        // Respect non-zero ByteBuffer.position() without per-frame slice() allocations.
-        val yBasePos = yBuf.position()
-        val uBasePos = uBuf.position()
-        val vBasePos = vBuf.position()
-        val yMaxIdx = (yBuf.limit() - 1).coerceAtLeast(yBasePos)
-        val uMaxIdx = (uBuf.limit() - 1).coerceAtLeast(uBasePos)
-        val vMaxIdx = (vBuf.limit() - 1).coerceAtLeast(vBasePos)
         val outMaxIdx = outPixels.size
 
-        for (y in dstTop until dstBottom) {
-            val dispY = srcTop + (((y - dstTop).toLong() * srcH) / dstH).toInt()
-            val rowOffset = y * canvasW
-            if (rowOffset >= outMaxIdx) break
-            for (x in dstLeft until dstRight) {
-                val outIdx = rowOffset + x
-                if (outIdx >= outMaxIdx) break
-                val dispX = srcLeft + (((x - dstLeft).toLong() * srcW) / dstW).toInt()
-                val (rawX, rawY) = mapDisplayToRawPixel(dispX, dispY, safeCrop, rot)
+        val xTable = activeScratch.ensureXCoords(dstW)
+        val yTable = activeScratch.ensureYCoords(dstH)
 
-                val yIdx = (yBasePos + rawY * yRowStride + rawX * yPixStride).coerceIn(yBasePos, yMaxIdx)
-                val uvX = rawX shr 1
+        // Hoist coordinate mapping into 1D lookup tables once per frame (zero per-pixel allocations).
+        if (rot == 0 || rot == 180) {
+            if (rot == 0) {
+                for (dx in 0 until dstW) {
+                    val dispX = srcLeft + ((dx.toLong() * srcW) / dstW).toInt()
+                    xTable[dx] = (cropLeft + dispX).coerceIn(cropLeft, cropRightMax)
+                }
+                for (dy in 0 until dstH) {
+                    val dispY = srcTop + ((dy.toLong() * srcH) / dstH).toInt()
+                    yTable[dy] = (cropTop + dispY).coerceIn(cropTop, cropBottomMax)
+                }
+            } else {
+                for (dx in 0 until dstW) {
+                    val dispX = srcLeft + ((dx.toLong() * srcW) / dstW).toInt()
+                    xTable[dx] = (cropLeft + (cw - 1 - dispX)).coerceIn(cropLeft, cropRightMax)
+                }
+                for (dy in 0 until dstH) {
+                    val dispY = srcTop + ((dy.toLong() * srcH) / dstH).toInt()
+                    yTable[dy] = (cropTop + (ch - 1 - dispY)).coerceIn(cropTop, cropBottomMax)
+                }
+            }
+
+            for (dy in 0 until dstH) {
+                val outRow = (dstTop + dy) * canvasW
+                if (outRow >= outMaxIdx) break
+                val rawY = yTable[dy]
+                val yRowOff = rawY * yRowStride
                 val uvY = rawY shr 1
-                val uIdx = (uBasePos + uvY * uRowStride + uvX * uPixStride).coerceIn(uBasePos, uMaxIdx)
-                val vIdx = (vBasePos + uvY * vRowStride + uvX * vPixStride).coerceIn(vBasePos, vMaxIdx)
+                val uRowOff = uvY * uRowStride
+                val vRowOff = uvY * vRowStride
+                var outIdx = outRow + dstLeft
+                val outEnd = (outRow + dstRight).coerceAtMost(outMaxIdx)
 
-                val yVal = yBuf.get(yIdx).toInt() and 0xFF
-                val uVal = uBuf.get(uIdx).toInt() and 0xFF
-                val vVal = vBuf.get(vIdx).toInt() and 0xFF
+                var dx = 0
+                while (outIdx < outEnd) {
+                    val rawX = xTable[dx]
+                    var yIdx = yRowOff + rawX * yPixStride
+                    if (yIdx < 0) yIdx = 0 else if (yIdx > yMaxIdx) yIdx = yMaxIdx
+                    val uvX = rawX shr 1
+                    var uIdx = uRowOff + uvX * uPixStride
+                    if (uIdx < 0) uIdx = 0 else if (uIdx > uMaxIdx) uIdx = uMaxIdx
+                    var vIdx = vRowOff + uvX * vPixStride
+                    if (vIdx < 0) vIdx = 0 else if (vIdx > vMaxIdx) vIdx = vMaxIdx
 
-                outPixels[outIdx] = yuvToArgb(yVal, uVal, vVal)
+                    var yVal = (yArr[yIdx].toInt() and 0xFF) - 16
+                    if (yVal < 0) yVal = 0
+                    val uVal = (uArr[uIdx].toInt() and 0xFF) - 128
+                    val vVal = (vArr[vIdx].toInt() and 0xFF) - 128
+                    val y1192 = 1192 * yVal
+                    var r = (y1192 + 1634 * vVal) shr 10
+                    var g = (y1192 - 833 * vVal - 400 * uVal) shr 10
+                    var b = (y1192 + 2066 * uVal) shr 10
+                    if (r < 0) r = 0 else if (r > 255) r = 255
+                    if (g < 0) g = 0 else if (g > 255) g = 255
+                    if (b < 0) b = 0 else if (b > 255) b = 255
+                    outPixels[outIdx] = BLACK_ARGB or (r shl 16) or (g shl 8) or b
+
+                    dx++
+                    outIdx++
+                }
+            }
+        } else {
+            // Rotated 90° or 270°: output X indexes rawY, output Y indexes rawX.
+            if (rot == 90) {
+                for (dx in 0 until dstW) {
+                    val dispX = srcLeft + ((dx.toLong() * srcW) / dstW).toInt()
+                    xTable[dx] = (cropTop + (ch - 1 - dispX)).coerceIn(cropTop, cropBottomMax)
+                }
+                for (dy in 0 until dstH) {
+                    val dispY = srcTop + ((dy.toLong() * srcH) / dstH).toInt()
+                    yTable[dy] = (cropLeft + dispY).coerceIn(cropLeft, cropRightMax)
+                }
+            } else {
+                for (dx in 0 until dstW) {
+                    val dispX = srcLeft + ((dx.toLong() * srcW) / dstW).toInt()
+                    xTable[dx] = (cropTop + dispX).coerceIn(cropTop, cropBottomMax)
+                }
+                for (dy in 0 until dstH) {
+                    val dispY = srcTop + ((dy.toLong() * srcH) / dstH).toInt()
+                    yTable[dy] = (cropLeft + (cw - 1 - dispY)).coerceIn(cropLeft, cropRightMax)
+                }
+            }
+
+            for (dy in 0 until dstH) {
+                val outRow = (dstTop + dy) * canvasW
+                if (outRow >= outMaxIdx) break
+                val rawX = yTable[dy]
+                val yColOff = rawX * yPixStride
+                val uvX = rawX shr 1
+                val uColOff = uvX * uPixStride
+                val vColOff = uvX * vPixStride
+                var outIdx = outRow + dstLeft
+                val outEnd = (outRow + dstRight).coerceAtMost(outMaxIdx)
+
+                var dx = 0
+                while (outIdx < outEnd) {
+                    val rawY = xTable[dx]
+                    var yIdx = rawY * yRowStride + yColOff
+                    if (yIdx < 0) yIdx = 0 else if (yIdx > yMaxIdx) yIdx = yMaxIdx
+                    val uvY = rawY shr 1
+                    var uIdx = uvY * uRowStride + uColOff
+                    if (uIdx < 0) uIdx = 0 else if (uIdx > uMaxIdx) uIdx = uMaxIdx
+                    var vIdx = uvY * vRowStride + vColOff
+                    if (vIdx < 0) vIdx = 0 else if (vIdx > vMaxIdx) vIdx = vMaxIdx
+
+                    var yVal = (yArr[yIdx].toInt() and 0xFF) - 16
+                    if (yVal < 0) yVal = 0
+                    val uVal = (uArr[uIdx].toInt() and 0xFF) - 128
+                    val vVal = (vArr[vIdx].toInt() and 0xFF) - 128
+                    val y1192 = 1192 * yVal
+                    var r = (y1192 + 1634 * vVal) shr 10
+                    var g = (y1192 - 833 * vVal - 400 * uVal) shr 10
+                    var b = (y1192 + 2066 * uVal) shr 10
+                    if (r < 0) r = 0 else if (r > 255) r = 255
+                    if (g < 0) g = 0 else if (g > 255) g = 255
+                    if (b < 0) b = 0 else if (b > 255) b = 255
+                    outPixels[outIdx] = BLACK_ARGB or (r shl 16) or (g shl 8) or b
+
+                    dx++
+                    outIdx++
+                }
             }
         }
         return placement

@@ -290,10 +290,15 @@ object TftMediaFrameComposer {
         bitmap: Bitmap,
         initialQuality: Int = 78,
         outputBuffer: ByteArrayOutputStream = ByteArrayOutputStream(32_768),
-        allowStepUp: Boolean = true
+        allowStepUp: Boolean = true,
+        singlePassIfUnderMax: Boolean = false
     ): TftEncodedJpeg? {
         var quality = initialQuality.coerceIn(TftWifiProtocol.UDP_MIN_JPEG_QUALITY, 95)
         var size = compressOnce(bitmap, quality, outputBuffer)
+
+        if (singlePassIfUnderMax && size in 1 until TftWifiProtocol.UDP_MAX_JPEG_BYTES) {
+            return TftEncodedJpeg(outputBuffer.toByteArray(), quality)
+        }
 
         // For static images with headroom below target, step up once for crisper detail.
         if (allowStepUp && size < TftWifiProtocol.UDP_TARGET_JPEG_BYTES - 5_000 && quality < 92) {

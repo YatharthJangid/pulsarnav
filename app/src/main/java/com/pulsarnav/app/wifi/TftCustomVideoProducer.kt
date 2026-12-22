@@ -31,9 +31,15 @@ class TftCustomVideoProducer(
     companion object {
         private const val TAG = "TftCustomVideo"
         const val MIN_FRAME_INTERVAL_MS = 67L // ~15 FPS cap matching TFT redraw cadence
+        private const val MIN_FRAME_PTS_STEP_US = 66_000L
+        private const val LATE_FRAME_DROP_US = 40_000L
+        private const val STARVATION_GUARD_MS = 250L
+        private const val TELEMETRY_INTERVAL_MS = 2_000L
+        private const val MAX_INPUT_PUMP_PER_ITER = 4
         const val STATIC_KEEPALIVE_INTERVAL_MS = 600L
         private const val INITIAL_JPEG_QUALITY = 65
-        private const val DEQUEUE_TIMEOUT_US = 10_000L
+        private const val DEQUEUE_INPUT_TIMEOUT_US = 0L
+        private const val DEQUEUE_OUTPUT_TIMEOUT_US = 2_000L
         private const val MAX_EMPTY_EOS_LOOPS = 2
     }
 
@@ -55,14 +61,17 @@ class TftCustomVideoProducer(
     @Volatile
     private var lastEncoded: TftEncodedJpeg? = null
     @Volatile
-    private var lastEncodedFrameMs = 0L
+    private var forceNextFrameEncode = false
 
     private val streamingPaused = AtomicBoolean(false)
 
     private var targetBitmap: Bitmap? = null
     private var targetCanvas: Canvas? = null
     private var pixelBuffer: IntArray? = null
+    private val yuvScratch = YuvScratchBuffers()
     private val jpegBuffer = ByteArrayOutputStream(32_768)
+    private var lastSampleMs = 0f
+    private var lastJpegMs = 0f
 
     override fun start(
         config: TftMediaViewportConfig,
@@ -77,7 +86,7 @@ class TftCustomVideoProducer(
             currentConfig = config
             frameCallback = onEncodedFrame
             errorCallback = onError
-            lastEncodedFrameMs = 0L
+            forceNextFrameEncode = true
 
             val thread = Thread({ runDecodeSupervisor() }, "TftCustomVideoThread").apply {
                 isDaemon = true
@@ -98,12 +107,12 @@ class TftCustomVideoProducer(
             workerThread?.interrupt()
         } else {
             // Viewport or scale change takes effect on the very next frame (and immediately for error card).
-            lastEncodedFrameMs = 0L
+            forceNextFrameEncode = true
         }
     }
 
     override fun refreshNow() {
-        lastEncodedFrameMs = 0L
+        forceNextFrameEncode = true
         if (streamingPaused.get()) return
         val cached = lastEncoded ?: return
         frameCallback?.invoke(cached.bytes, cached.quality, cached.byteSize)
@@ -112,7 +121,7 @@ class TftCustomVideoProducer(
     override fun setStreamingPaused(paused: Boolean) {
         val prev = streamingPaused.getAndSet(paused)
         if (prev && !paused) {
-            lastEncodedFrameMs = 0L
+            forceNextFrameEncode = true
             refreshNow()
         }
     }
@@ -293,77 +302,114 @@ class TftCustomVideoProducer(
                 ?: return DecodeOutcome.Unsupported("Codec not supported by device decoder ($selectedMime).")
             codec = decoder
 
-            Log.i(TAG, "Decoding video track $videoTrackIndex ($selectedMime, rot=$rotationDegrees°)")
+            val codecName = try {
+                decoder.name
+            } catch (_: Exception) {
+                selectedMime
+            }
+            var srcSizeLabel = try {
+                val w = if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
+                val h = if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                if (w > 0 && h > 0) "${w}x${h}" else "unknown"
+            } catch (_: Exception) {
+                "unknown"
+            }
+
+            Log.i(TAG, "Decoding video track $videoTrackIndex ($codecName / $selectedMime, src=$srcSizeLabel, rot=$rotationDegrees°)")
 
             val bufferInfo = MediaCodec.BufferInfo()
             var inputEos = false
             var outputEos = false
             var currentQuality = INITIAL_JPEG_QUALITY
-            var anchorPtsUs = -1L
-            var anchorWallNanos = SystemClock.elapsedRealtimeNanos()
+            var firstPtsUs = Long.MIN_VALUE
+            var playbackStartNs = 0L
+            var lastEncodedPtsUs = Long.MIN_VALUE
+            var lastEmittedWallMs = 0L
             var framesDecodedInPass = 0
             var consecutiveEmptyEos = 0
+
+            // Per-window telemetry (logged ~every 2s).
+            var statsWindowStartMs = SystemClock.elapsedRealtime()
+            var statsEncoded = 0
+            var statsSkippedFps = 0
+            var statsDroppedLate = 0
+            var statsSampleMsSum = 0f
+            var statsJpegMsSum = 0f
 
             while (running && !reloadRequested && !Thread.currentThread().isInterrupted) {
                 if (streamingPaused.get()) {
                     // Hold position while the cluster pauses mirroring; re-anchor on resume.
-                    anchorPtsUs = -1L
+                    firstPtsUs = Long.MIN_VALUE
+                    playbackStartNs = 0L
+                    lastEncodedPtsUs = Long.MIN_VALUE
+                    statsWindowStartMs = SystemClock.elapsedRealtime()
+                    statsEncoded = 0
+                    statsSkippedFps = 0
+                    statsDroppedLate = 0
+                    statsSampleMsSum = 0f
+                    statsJpegMsSum = 0f
                     if (!sleepInterruptibly(50L)) break
                     continue
                 }
 
+                // Pump up to MAX_INPUT_PUMP_PER_ITER input buffers with 0 timeout so feeding never stalls behind output waits.
                 if (!inputEos) {
-                    val inputIndex = try {
-                        decoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "dequeueInputBuffer failed: ${e.message}")
-                        return DecodeOutcome.Unsupported("Decoder failed while reading video stream.")
-                    }
-                    if (inputIndex >= 0) {
+                    var pumped = 0
+                    while (pumped < MAX_INPUT_PUMP_PER_ITER && !inputEos && running && !reloadRequested) {
+                        val inputIndex = try {
+                            decoder.dequeueInputBuffer(DEQUEUE_INPUT_TIMEOUT_US)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "dequeueInputBuffer failed: ${e.message}")
+                            return DecodeOutcome.Unsupported("Decoder failed while reading video stream.")
+                        }
+                        if (inputIndex < 0) break
+                        pumped++
+
                         val inputBuffer = try {
                             decoder.getInputBuffer(inputIndex)
                         } catch (_: Exception) {
                             null
                         }
-                        if (inputBuffer != null) {
-                            inputBuffer.clear()
-                            val sampleSize = try {
-                                extractor.readSampleData(inputBuffer, 0)
-                            } catch (iae: IllegalArgumentException) {
-                                // Oversized keyframe exceeds codec input buffer capacity on high-bitrate clips.
-                                Log.w(TAG, "Video sample exceeds codec input buffer: ${iae.message}")
-                                return DecodeOutcome.Unsupported("Video bitrate/resolution exceeds device decoder buffer.")
+                        if (inputBuffer == null) {
+                            break
+                        }
+                        inputBuffer.clear()
+                        val sampleSize = try {
+                            extractor.readSampleData(inputBuffer, 0)
+                        } catch (iae: IllegalArgumentException) {
+                            // Oversized keyframe exceeds codec input buffer capacity on high-bitrate clips.
+                            Log.w(TAG, "Video sample exceeds codec input buffer: ${iae.message}")
+                            return DecodeOutcome.Unsupported("Video bitrate/resolution exceeds device decoder buffer.")
+                        } catch (e: Exception) {
+                            Log.w(TAG, "readSampleData failed: ${e.message}")
+                            return DecodeOutcome.Unsupported("Failed reading video sample data.")
+                        }
+                        if (sampleSize < 0) {
+                            try {
+                                decoder.queueInputBuffer(
+                                    inputIndex,
+                                    0,
+                                    0,
+                                    0L,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
                             } catch (e: Exception) {
-                                Log.w(TAG, "readSampleData failed: ${e.message}")
-                                return DecodeOutcome.Unsupported("Failed reading video sample data.")
+                                Log.w(TAG, "queueInputBuffer EOS failed: ${e.message}")
+                                return DecodeOutcome.Unsupported("Decoder rejected end-of-stream marker.")
                             }
-                            if (sampleSize < 0) {
-                                try {
-                                    decoder.queueInputBuffer(
-                                        inputIndex,
-                                        0,
-                                        0,
-                                        0L,
-                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                    )
-                                } catch (e: Exception) {
-                                    Log.w(TAG, "queueInputBuffer EOS failed: ${e.message}")
-                                    return DecodeOutcome.Unsupported("Decoder rejected end-of-stream marker.")
-                                }
-                                inputEos = true
-                            } else {
-                                val ptsUs = try {
-                                    extractor.sampleTime.coerceAtLeast(0L)
-                                } catch (_: Exception) {
-                                    0L
-                                }
-                                try {
-                                    decoder.queueInputBuffer(inputIndex, 0, sampleSize, ptsUs, 0)
-                                    extractor.advance()
-                                } catch (e: Exception) {
-                                    Log.w(TAG, "queueInputBuffer/advance failed: ${e.message}")
-                                    return DecodeOutcome.Unsupported("Decoder rejected video frame data.")
-                                }
+                            inputEos = true
+                        } else {
+                            val ptsUs = try {
+                                extractor.sampleTime.coerceAtLeast(0L)
+                            } catch (_: Exception) {
+                                0L
+                            }
+                            try {
+                                decoder.queueInputBuffer(inputIndex, 0, sampleSize, ptsUs, 0)
+                                extractor.advance()
+                            } catch (e: Exception) {
+                                Log.w(TAG, "queueInputBuffer/advance failed: ${e.message}")
+                                return DecodeOutcome.Unsupported("Decoder rejected video frame data.")
                             }
                         }
                     }
@@ -371,7 +417,7 @@ class TftCustomVideoProducer(
 
                 if (!outputEos) {
                     val outputIndex = try {
-                        decoder.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
+                        decoder.dequeueOutputBuffer(bufferInfo, DEQUEUE_OUTPUT_TIMEOUT_US)
                     } catch (e: Exception) {
                         Log.w(TAG, "dequeueOutputBuffer failed: ${e.message}")
                         return DecodeOutcome.Unsupported("Decoder failed while decoding video frame.")
@@ -385,49 +431,72 @@ class TftCustomVideoProducer(
                                 if (hasContent) {
                                     framesDecodedInPass++
                                     val ptsUs = bufferInfo.presentationTimeUs.coerceAtLeast(0L)
-                                    if (anchorPtsUs < 0L) {
-                                        anchorPtsUs = ptsUs
-                                        anchorWallNanos = SystemClock.elapsedRealtimeNanos()
+                                    val forced = forceNextFrameEncode
+
+                                    if (firstPtsUs == Long.MIN_VALUE) {
+                                        firstPtsUs = ptsUs
+                                        playbackStartNs = SystemClock.elapsedRealtimeNanos()
+                                    }
+
+                                    val elapsedUs = (SystemClock.elapsedRealtimeNanos() - playbackStartNs) / 1000L
+                                    val videoTimeUs = ptsUs - firstPtsUs
+
+                                    val skipForFpsCap = !forced &&
+                                        lastEncodedPtsUs != Long.MIN_VALUE &&
+                                        (ptsUs - lastEncodedPtsUs) < MIN_FRAME_PTS_STEP_US
+
+                                    val nowWallMs = SystemClock.elapsedRealtime()
+                                    val dropAsLate = !forced &&
+                                        videoTimeUs < elapsedUs - LATE_FRAME_DROP_US &&
+                                        lastEmittedWallMs > 0L &&
+                                        (nowWallMs - lastEmittedWallMs) < STARVATION_GUARD_MS
+
+                                    if (skipForFpsCap) {
+                                        statsSkippedFps++
+                                    } else if (dropAsLate) {
+                                        statsDroppedLate++
                                     } else {
-                                        val targetWallNanos = anchorWallNanos + ((ptsUs - anchorPtsUs) * 1000L)
-                                        val waitNanos = targetWallNanos - SystemClock.elapsedRealtimeNanos()
-                                        if (waitNanos < -500_000_000L) {
-                                            // Reset anchor if decoder timestamps jump backwards on corrupt streams.
-                                            anchorPtsUs = ptsUs
-                                            anchorWallNanos = SystemClock.elapsedRealtimeNanos()
-                                        } else if (waitNanos > 2_000_000L) {
-                                            if (!waitUntilNanos(targetWallNanos)) {
+                                        if (!forced && videoTimeUs > elapsedUs + 3_000L) {
+                                            if (!waitUntilNanos(playbackStartNs + (videoTimeUs * 1000L))) {
                                                 break
                                             }
                                         }
-                                    }
 
-                                    val nowMs = SystemClock.elapsedRealtime()
-                                    val shouldEncode = !streamingPaused.get() &&
-                                        (nowMs - lastEncodedFrameMs >= MIN_FRAME_INTERVAL_MS)
-                                    if (shouldEncode) {
-                                        image = try {
-                                            decoder.getOutputImage(outputIndex)
-                                        } catch (_: Exception) {
-                                            null
-                                        }
-                                        val img = image
-                                        val activeCfg = currentConfig
-                                        if (img != null && activeCfg != null) {
-                                            val encoded = try {
-                                                sampleAndEncodeFrame(img, rotationDegrees, activeCfg, currentQuality)
-                                            } catch (t: Throwable) {
-                                                Log.w(TAG, "Skipped bad video frame: ${t.javaClass.simpleName}: ${t.message}")
+                                        if (!streamingPaused.get()) {
+                                            image = try {
+                                                decoder.getOutputImage(outputIndex)
+                                            } catch (_: Exception) {
                                                 null
                                             }
-                                            if (encoded != null) {
-                                                lastEncoded = encoded
-                                                lastEncodedFrameMs = nowMs
-                                                currentQuality = TftUdpFrameEncoder.selectNextQuality(
-                                                    encoded.quality,
-                                                    encoded.byteSize
-                                                ).coerceIn(TftWifiProtocol.UDP_MIN_JPEG_QUALITY, 90)
-                                                frameCallback?.invoke(encoded.bytes, encoded.quality, encoded.byteSize)
+                                            val img = image
+                                            val activeCfg = currentConfig
+                                            if (img != null && activeCfg != null) {
+                                                val cr = img.cropRect
+                                                if (cr.width() > 0 && cr.height() > 0) {
+                                                    srcSizeLabel = "${cr.width()}x${cr.height()}"
+                                                } else if (img.width > 0 && img.height > 0) {
+                                                    srcSizeLabel = "${img.width}x${img.height}"
+                                                }
+                                                val encoded = try {
+                                                    sampleAndEncodeFrame(img, rotationDegrees, activeCfg, currentQuality)
+                                                } catch (t: Throwable) {
+                                                    Log.w(TAG, "Skipped bad video frame: ${t.javaClass.simpleName}: ${t.message}")
+                                                    null
+                                                }
+                                                if (encoded != null) {
+                                                    forceNextFrameEncode = false
+                                                    lastEncoded = encoded
+                                                    lastEncodedPtsUs = ptsUs
+                                                    lastEmittedWallMs = SystemClock.elapsedRealtime()
+                                                    statsEncoded++
+                                                    statsSampleMsSum += lastSampleMs
+                                                    statsJpegMsSum += lastJpegMs
+                                                    currentQuality = TftUdpFrameEncoder.selectNextQuality(
+                                                        encoded.quality,
+                                                        encoded.byteSize
+                                                    ).coerceIn(TftWifiProtocol.UDP_MIN_JPEG_QUALITY, 90)
+                                                    frameCallback?.invoke(encoded.bytes, encoded.quality, encoded.byteSize)
+                                                }
                                             }
                                         }
                                     }
@@ -447,11 +516,41 @@ class TftCustomVideoProducer(
                         }
                         outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             try {
-                                Log.d(TAG, "Video output format changed: ${decoder.outputFormat}")
+                                val outFmt = decoder.outputFormat
+                                Log.d(TAG, "Video output format changed: $outFmt")
                             } catch (_: Exception) {}
                         }
                         else -> Unit
                     }
+                }
+
+                // Emit concise video performance telemetry roughly every 2 seconds.
+                val nowStatsMs = SystemClock.elapsedRealtime()
+                val windowMs = nowStatsMs - statsWindowStartMs
+                if (windowMs >= TELEMETRY_INTERVAL_MS) {
+                    val encodedFps = if (windowMs > 0L) (statsEncoded * 1000f) / windowMs.toFloat() else 0f
+                    val avgSampleMs = if (statsEncoded > 0) statsSampleMsSum / statsEncoded else 0f
+                    val avgJpegMs = if (statsEncoded > 0) statsJpegMsSum / statsEncoded else 0f
+                    com.pulsarnav.app.debug.DebugLogRepository.wifi(
+                        "TFT_VIDEO",
+                        String.format(
+                            java.util.Locale.US,
+                            "codec=%s src=%s sampleMs=%.2f jpegMs=%.2f encodedFps=%.1f skippedFpsCap=%d droppedLate=%d",
+                            codecName,
+                            srcSizeLabel,
+                            avgSampleMs,
+                            avgJpegMs,
+                            encodedFps,
+                            statsSkippedFps,
+                            statsDroppedLate
+                        )
+                    )
+                    statsWindowStartMs = nowStatsMs
+                    statsEncoded = 0
+                    statsSkippedFps = 0
+                    statsDroppedLate = 0
+                    statsSampleMsSum = 0f
+                    statsJpegMsSum = 0f
                 }
 
                 if (outputEos) {
@@ -473,7 +572,9 @@ class TftCustomVideoProducer(
                     }
                     inputEos = false
                     outputEos = false
-                    anchorPtsUs = -1L
+                    firstPtsUs = Long.MIN_VALUE
+                    playbackStartNs = 0L
+                    lastEncodedPtsUs = Long.MIN_VALUE
                     framesDecodedInPass = 0
                 }
             }
@@ -588,6 +689,7 @@ class TftCustomVideoProducer(
             val dstBmp = ensureTargetBitmap()
             if (dstBmp.isRecycled || !dstBmp.isMutable) return@synchronized null
             val pixels = ensurePixelBuffer()
+            val sampleStartNs = SystemClock.elapsedRealtimeNanos()
             TftYuvViewportSampler.sampleIntoPixels(
                 planes = framePlanes,
                 rotationDegrees = rotationDegrees,
@@ -595,7 +697,8 @@ class TftCustomVideoProducer(
                 scaleMode = config.scaleMode,
                 outPixels = pixels,
                 canvasW = TftWifiProtocol.TFT_WIDTH,
-                canvasH = TftWifiProtocol.TFT_HEIGHT
+                canvasH = TftWifiProtocol.TFT_HEIGHT,
+                scratch = yuvScratch
             )
             dstBmp.setPixels(
                 pixels,
@@ -606,12 +709,18 @@ class TftCustomVideoProducer(
                 TftWifiProtocol.TFT_WIDTH,
                 TftWifiProtocol.TFT_HEIGHT
             )
-            TftMediaFrameComposer.encodeAdaptiveJpeg(
+            val jpegStartNs = SystemClock.elapsedRealtimeNanos()
+            val encoded = TftMediaFrameComposer.encodeAdaptiveJpeg(
                 bitmap = dstBmp,
                 initialQuality = quality,
                 outputBuffer = jpegBuffer,
-                allowStepUp = false
+                allowStepUp = false,
+                singlePassIfUnderMax = true
             )
+            val doneNs = SystemClock.elapsedRealtimeNanos()
+            lastSampleMs = (jpegStartNs - sampleStartNs) / 1_000_000f
+            lastJpegMs = (doneNs - jpegStartNs) / 1_000_000f
+            encoded
         }
     }
 
